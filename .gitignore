@@ -1,0 +1,21 @@
+# Build trees, vcpkg installed trees, and package output.
+/out/
+/build/
+/vcpkg_installed/
+
+# Local scratch and audit files.
+/.dev/
+/.audit/
+/todo.md
+
+/CMakeUserPresets.json
+compile_commands.json
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.vs/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.user

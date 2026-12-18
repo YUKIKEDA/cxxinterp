@@ -1,0 +1,6 @@
+# New source and configuration: normalized, LF in the working tree on every OS.
+* text=auto eol=lf
+
+# Byte-exact areas: keep original bytes without EOL conversion.
+tests/verification/goldens/** -text
+README.md -text

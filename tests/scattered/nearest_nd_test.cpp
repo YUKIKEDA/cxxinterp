@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+/// @file nearest_nd_test.cpp
+/// @brief Unit, property, and negative tests for NearestNDInterpolator and FlatKdTree.
+
+#include "cxxinterp/scattered/nearest_nd.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+namespace
+{
+
+    using cxxinterp::ErrorCode;
+    using cxxinterp::NearestNDInterpolator;
+
+    constexpr double k_nan = std::numeric_limits<double>::quiet_NaN();
+
+    [[nodiscard]] double next_rand(std::uint64_t& state) noexcept
+    {
+        state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
+        return static_cast<double>(state >> 11U) / static_cast<double>(1ULL << 53U);
+    }
+
+    TEST(NearestNDTest, BruteForceOracleAgreementAcrossDimensions)
+    {
+        std::uint64_t rng = 42ULL;
+        std::vector<std::array<double, 3>> pts(300U);
+        std::vector<double> vals(300U);
+        for (std::size_t i = 0U; i < pts.size(); ++i)
+        {
+            pts[i] = {next_rand(rng) * 10.0, (next_rand(rng) * 2.0) - 1.0, next_rand(rng) * 5.0};
+            vals[i] = (static_cast<double>(i) * 0.5) + 1.0;
+        }
+        auto nn = NearestNDInterpolator<3>::create(pts, vals);
+        ASSERT_TRUE(nn.has_value());
+
+        for (std::size_t q = 0U; q < 200U; ++q)
+        {
+            const std::array<double, 3> query{
+                (next_rand(rng) * 12.0) - 1.0, (next_rand(rng) * 3.0) - 1.5, next_rand(rng) * 6.0
+            };
+            double best_d2 = std::numeric_limits<double>::infinity();
+            std::size_t best_idx = 0U;
+            for (std::size_t i = 0U; i < pts.size(); ++i)
+            {
+                double d2 = 0.0;
+                for (std::size_t d = 0U; d < 3U; ++d)
+                {
+                    const double diff = pts[i][d] - query[d];
+                    d2 += diff * diff;
+                }
+                if (d2 < best_d2)
+                {
+                    best_d2 = d2;
+                    best_idx = i;
+                }
+            }
+            const auto got = nn->eval(query);
+            if (!got.has_value())
+            {
+                ADD_FAILURE() << "Expected nearest value";
+                return;
+            }
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(*got), std::bit_cast<std::uint64_t>(vals[best_idx]));
+        }
+    }
+
+    TEST(NearestNDTest, DuplicatesRescaledBoundsAndZeroDim)
+    {
+        // Duplicate points take first value; -0.0 equals +0.0.
+        const std::vector<std::array<double, 2>> dup_pts{
+            {-0.0,  1.0},
+            { 0.0,  1.0},
+            {10.0, 10.0}
+        };
+        const std::vector<double> dup_vals{7.0, 8.0, 9.0};
+        auto dup_nn = NearestNDInterpolator<2>::create(dup_pts, dup_vals);
+        ASSERT_TRUE(dup_nn.has_value());
+        EXPECT_DOUBLE_EQ(dup_nn->eval({0.0, 1.0}).value_or(k_nan), 7.0);
+
+        // Rescaling balances disparate axis units.
+        const std::vector<std::array<double, 2>> scale_pts{
+            {0.0,    0.0},
+            {1.0,    0.0},
+            {0.0, 1000.0}
+        };
+        const std::vector<double> scale_vals{1.0, 2.0, 3.0};
+        auto plain = NearestNDInterpolator<2>::create(scale_pts, scale_vals);
+        auto rescaled = NearestNDInterpolator<2>::rescaled(scale_pts, scale_vals);
+        ASSERT_TRUE(plain && rescaled);
+        const std::array<double, 2> query{0.9, 600.0};
+        EXPECT_DOUBLE_EQ(plain->eval(query).value_or(k_nan), 3.0);
+        EXPECT_DOUBLE_EQ(rescaled->eval(query).value_or(k_nan), 2.0);
+
+        // Distance bound.
+        auto bounded = plain->with_distance_bound(0.5);
+        EXPECT_FALSE(bounded.eval({0.5, 0.0}).has_value());
+        EXPECT_DOUBLE_EQ(bounded.eval({0.49, 0.0}).value_or(k_nan), 1.0);
+        EXPECT_FALSE(plain->with_distance_bound(0.0).eval({0.0, 0.0}).has_value());
+        EXPECT_FALSE(plain->with_distance_bound(k_nan).eval({0.0, 0.0}).has_value());
+        EXPECT_FALSE(plain->with_distance_bound(std::numeric_limits<double>::infinity()).distance_bound().has_value());
+
+        // 0-D case.
+        const std::vector<std::array<double, 0>> pts0(3U);
+        const std::vector<double> vals0{11.0, 22.0, 33.0};
+        auto nn0 = NearestNDInterpolator<0>::create(pts0, vals0);
+        ASSERT_TRUE(nn0.has_value());
+        EXPECT_DOUBLE_EQ(nn0->eval({}).value_or(k_nan), 11.0);
+
+        // Empty input rejected.
+        const auto empty_res = NearestNDInterpolator<2>::create({}, {});
+        ASSERT_FALSE(empty_res.has_value());
+        EXPECT_EQ(empty_res.error().code(), ErrorCode::InsufficientPoints);
+    }
+
+}  // namespace
