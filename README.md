@@ -109,6 +109,20 @@ Measured with `cxxinterp_bench.exe` (`windows-benchmark` Release build, MSVC 19.
 | `LinearNDInterpolator<3>::eval_batch_into` (serial) | `N = 10k`, 100k queries | 16.0 ms (160 ns/pt) | 6.25M q/s |
 | `LinearNDInterpolator<3>::eval_batch_into_par` | `N = 10k`, 100k queries | 1.51 ms (15.1 ns/pt) | 66.4M q/s |
 
+## Documentation
+
+Japanese user documentation structured along [Diátaxis](https://diataxis.fr/) (Tutorials, How-To Guides, API & Technical Reference, and Explanations) lives under [`docs/ja/`](docs/ja/index.md) and is built with **Doxygen + Breathe + Sphinx (Furo + MyST)**:
+
+```bash
+python -m pip install -r docs/requirements.txt
+doxygen docs/Doxyfile
+python tools/docs/gen_api_reference.py
+python -X utf8 tools/qa/doc_api_coverage.py
+python -m sphinx -b html -W --keep-going -c docs -D language=ja docs/ja out/docs/html/ja
+```
+
+Every code snippet included from [`docs/examples/`](docs/examples/CMakeLists.txt) is compiled and executed as an automated CTest target (`-DCXXINTERP_BUILD_EXAMPLES=ON`).
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

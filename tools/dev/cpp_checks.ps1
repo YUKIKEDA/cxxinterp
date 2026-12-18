@@ -20,7 +20,7 @@ function Get-CppFiles {
 }
 
 if ($Mode -eq 'format-check') {
-    $files = Get-CppFiles -Roots @('include', 'src', 'tests', 'benchmarks')
+    $files = Get-CppFiles -Roots @('include', 'src', 'tests', 'benchmarks', 'docs/examples')
     if ($files.Count -eq 0) {
         exit 0
     }
@@ -29,7 +29,7 @@ if ($Mode -eq 'format-check') {
 }
 
 if ($Mode -eq 'format') {
-    $files = Get-CppFiles -Roots @('include', 'src', 'tests', 'benchmarks')
+    $files = Get-CppFiles -Roots @('include', 'src', 'tests', 'benchmarks', 'docs/examples')
     if ($files.Count -gt 0) {
         clang-format -i @files
         if ($LASTEXITCODE -ne 0) {
@@ -56,7 +56,7 @@ if ($Mode -eq 'lint') {
     }
     $filtered | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $tidyDir 'compile_commands.json')
 
-    $sources = Get-ChildItem -Path @('src', 'tests') -Recurse -File -Filter *.cpp |
+    $sources = Get-ChildItem -Path @('src', 'tests', 'docs/examples') -Recurse -File -Filter *.cpp |
         Select-Object -ExpandProperty FullName
     if ($sources.Count -eq 0) {
         exit 0

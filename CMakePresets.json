@@ -22,7 +22,8 @@
         "CMAKE_CONFIGURATION_TYPES": "Debug;Release",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_MANIFEST_FEATURES": "tests",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CXXINTERP_BUILD_EXAMPLES": "ON"
       }
     },
     {
@@ -34,7 +35,8 @@
         "VCPKG_INSTALLED_DIR": "${sourceDir}/out/vcpkg-benchmark",
         "VCPKG_MANIFEST_FEATURES": "benchmarks",
         "BUILD_TESTING": "OFF",
-        "CXXINTERP_BUILD_BENCHMARKS": "ON"
+        "CXXINTERP_BUILD_BENCHMARKS": "ON",
+        "CXXINTERP_BUILD_EXAMPLES": "OFF"
       }
     },
     {
@@ -52,7 +54,8 @@
         "CMAKE_CXX_COMPILER": "g++-14",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_MANIFEST_FEATURES": "tests",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CXXINTERP_BUILD_EXAMPLES": "ON"
       }
     },
     {
@@ -90,7 +93,8 @@
         "VCPKG_INSTALLED_DIR": "${sourceDir}/out/vcpkg-benchmark",
         "VCPKG_MANIFEST_FEATURES": "benchmarks",
         "BUILD_TESTING": "OFF",
-        "CXXINTERP_BUILD_BENCHMARKS": "ON"
+        "CXXINTERP_BUILD_BENCHMARKS": "ON",
+        "CXXINTERP_BUILD_EXAMPLES": "OFF"
       }
     }
   ],
