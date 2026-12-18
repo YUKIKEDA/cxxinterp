@@ -11,6 +11,7 @@ include(CTest)
 include(GNUInstallDirs)
 option(CXXINTERP_BUILD_TESTS "Build cxxinterp unit, allocation, and golden verification tests" ${PROJECT_IS_TOP_LEVEL})
 option(CXXINTERP_BUILD_BENCHMARKS "Build Google Benchmark targets" OFF)
+option(CXXINTERP_BUILD_EXAMPLES "Build documentation example programs under docs/examples" OFF)
 option(CXXINTERP_INSTALL "Generate CMake install targets for cxxinterp" ${PROJECT_IS_TOP_LEVEL})
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -55,6 +56,10 @@ endif()
 
 if(CXXINTERP_BUILD_BENCHMARKS)
     add_subdirectory(benchmarks)
+endif()
+
+if(CXXINTERP_BUILD_EXAMPLES)
+    add_subdirectory(docs/examples)
 endif()
 
 if(CXXINTERP_INSTALL)
