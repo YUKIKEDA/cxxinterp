@@ -18,6 +18,7 @@ namespace
     using cxxinterp::DegeneracyKind;
     using cxxinterp::ErrorCode;
     using cxxinterp::LinearNDInterpolator;
+    using cxxinterp::SimplexHint;
 
     constexpr double k_nan = std::numeric_limits<double>::quiet_NaN();
 
@@ -61,7 +62,7 @@ namespace
             EXPECT_FALSE(lin->eval({1.5, 0.5}).has_value());
         }
 
-        // 3D affine reproduction.
+        // 3D affine reproduction + SimplexHint walk.
         {
             const std::vector<std::array<double, 3>> pts{
                 {0.0, 0.0, 0.0},
@@ -81,6 +82,63 @@ namespace
             const std::array<double, 3> q{0.3, 0.4, 0.2};
             const double expected = (2.0 + (3.0 * q[0U])) - (1.5 * q[1U]) + (4.0 * q[2U]);
             EXPECT_NEAR(lin->eval(q).value_or(k_nan), expected, 1e-12);
+
+            SimplexHint sh{};
+            EXPECT_NEAR(lin->eval_hinted(q, sh).value_or(k_nan), expected, 1e-12);
+            EXPECT_LT(sh.simplex, lin->simplex_count());
+            EXPECT_NEAR(lin->eval_hinted({0.35, 0.35, 0.25}, sh).value_or(k_nan), 3.525, 1e-12);
+        }
+
+        // 4D affine reproduction (exercises general pivoted-LU explicit inverse path).
+        {
+            const std::vector<std::array<double, 4>> pts{
+                {0.0, 0.0, 0.0, 0.0},
+                {1.0, 0.0, 0.0, 0.0},
+                {0.0, 1.0, 0.0, 0.0},
+                {0.0, 0.0, 1.0, 0.0},
+                {0.0, 0.0, 0.0, 1.0},
+                {1.0, 1.0, 1.0, 1.0},
+                {0.5, 0.2, 0.7, 0.3},
+                {0.2, 0.8, 0.1, 0.6}
+            };
+            std::vector<double> vals;
+            vals.reserve(pts.size());
+            for (const auto& p : pts)
+            {
+                vals.push_back(1.0 + (2.0 * p[0U]) - p[1U] + (0.5 * p[2U]) + (3.0 * p[3U]));
+            }
+            auto lin4 = LinearNDInterpolator<4>::create(pts, vals);
+            ASSERT_TRUE(lin4.has_value());
+            const std::array<double, 4> q4{0.2, 0.3, 0.4, 0.1};
+            const double exp4 = 1.0 + (2.0 * q4[0U]) - q4[1U] + (0.5 * q4[2U]) + (3.0 * q4[3U]);
+            EXPECT_NEAR(lin4->eval(q4).value_or(k_nan), exp4, 1e-12);
+        }
+
+        // Unrescaled 2D/3D extreme coordinate scales (guards closed-form det against underflow/overflow).
+        for (const double scale : {1.0e-120, 1.0e120})
+        {
+            const std::vector<std::array<double, 3>> pts3{
+                {  0.0,   0.0,   0.0},
+                {scale,   0.0,   0.0},
+                {  0.0, scale,   0.0},
+                {  0.0,   0.0, scale}
+            };
+            const std::vector<double> vals3{1.0, 2.0, 3.0, 4.0};
+            auto lin3 = LinearNDInterpolator<3>::create(pts3, vals3);
+            ASSERT_TRUE(lin3.has_value());
+            EXPECT_NEAR(lin3->eval({0.25 * scale, 0.25 * scale, 0.25 * scale}).value_or(k_nan), 2.5, 1.0e-12);
+        }
+        {
+            constexpr double k_tiny2d = 1.0e-150;
+            const std::vector<std::array<double, 2>> pts2{
+                {     0.0,      0.0},
+                {k_tiny2d,      0.0},
+                {     0.0, k_tiny2d}
+            };
+            const std::vector<double> vals2{1.0, 2.0, 3.0};
+            auto lin2 = LinearNDInterpolator<2>::create(pts2, vals2);
+            ASSERT_TRUE(lin2.has_value());
+            EXPECT_NEAR(lin2->eval({0.25 * k_tiny2d, 0.25 * k_tiny2d}).value_or(k_nan), 1.75, 1.0e-12);
         }
     }
 
@@ -171,6 +229,13 @@ namespace
         ASSERT_TRUE(lin->eval_batch_into(queries, serial, -999.0).has_value());
         ASSERT_TRUE(lin->eval_batch_into_par(queries, parallel, -999.0).has_value());
         EXPECT_EQ(serial, parallel);
+
+        SimplexHint sh{};
+        for (std::size_t k = 0U; k < queries.size(); ++k)
+        {
+            const double hinted = lin->eval_hinted(queries[k], sh).value_or(-999.0);
+            EXPECT_NEAR(hinted, serial[k], 1.0e-12);
+        }
     }
 
 }  // namespace

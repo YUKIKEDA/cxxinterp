@@ -14,7 +14,6 @@
 #include <numeric>
 #include <ranges>
 #include <type_traits>
-#include <unordered_map>
 #include <vector>
 
 namespace cxxinterp::detail
@@ -25,11 +24,11 @@ namespace cxxinterp::detail
     namespace
     {
 
-        struct NullFileGuard
+        struct NullFileSink
         {
             std::FILE* fp = nullptr;
 
-            NullFileGuard() noexcept
+            NullFileSink() noexcept
             {
 #ifdef _WIN32
                 fp = std::fopen("NUL", "w");
@@ -38,7 +37,7 @@ namespace cxxinterp::detail
 #endif
             }
 
-            ~NullFileGuard() noexcept
+            ~NullFileSink() noexcept
             {
                 if (fp != nullptr)
                 {
@@ -46,9 +45,17 @@ namespace cxxinterp::detail
                 }
             }
 
-            NullFileGuard(const NullFileGuard&) = delete;
-            NullFileGuard& operator=(const NullFileGuard&) = delete;
+            NullFileSink(const NullFileSink&) = delete;
+            NullFileSink& operator=(const NullFileSink&) = delete;
+            NullFileSink(NullFileSink&&) = delete;
+            NullFileSink& operator=(NullFileSink&&) = delete;
         };
+
+        [[nodiscard]] std::FILE* shared_null_file() noexcept
+        {
+            static const NullFileSink sink{};
+            return sink.fp;
+        }
 
         struct QhullGuard
         {
@@ -69,48 +76,70 @@ namespace cxxinterp::detail
 
             QhullGuard(const QhullGuard&) = delete;
             QhullGuard& operator=(const QhullGuard&) = delete;
+            QhullGuard(QhullGuard&&) = delete;
+            QhullGuard& operator=(QhullGuard&&) = delete;
         };
 
-        struct FlatPointHash
+        [[nodiscard]] std::uint64_t hash_flat_point(const double* coords, std::size_t dim) noexcept
         {
-            const double* coords = nullptr;
-            std::size_t dim = 0U;
-
-            [[nodiscard]] std::size_t operator()(std::uint32_t idx) const noexcept
+            std::uint64_t h = 0x9e3779b97f4a7c15ULL;
+            for (std::size_t d = 0U; d < dim; ++d)
             {
-                const double* p = coords + (static_cast<std::size_t>(idx) * dim);
-                std::size_t h = 0x9e3779b97f4a7c15ULL;
-                for (std::size_t d = 0U; d < dim; ++d)
-                {
-                    auto x = std::bit_cast<std::uint64_t>(p[d] + 0.0);
-                    x = (x ^ (x >> 30U)) * 0xbf58476d1ce4e5b9ULL;
-                    x = (x ^ (x >> 27U)) * 0x94d049bb133111ebULL;
-                    x = x ^ (x >> 31U);
-                    h ^= static_cast<std::size_t>(x) + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
-                }
-                return h;
+                auto x = std::bit_cast<std::uint64_t>(coords[d] + 0.0);
+                x = (x ^ (x >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+                x = (x ^ (x >> 27U)) * 0x94d049bb133111ebULL;
+                x = x ^ (x >> 31U);
+                h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
             }
-        };
+            return h;
+        }
 
-        struct FlatPointEq
+        [[nodiscard]] bool flat_points_equal(const double* pa, const double* pb, std::size_t dim) noexcept
         {
-            const double* coords = nullptr;
-            std::size_t dim = 0U;
-
-            [[nodiscard]] bool operator()(std::uint32_t a, std::uint32_t b) const noexcept
+            for (std::size_t d = 0U; d < dim; ++d)
             {
-                const double* pa = coords + (static_cast<std::size_t>(a) * dim);
-                const double* pb = coords + (static_cast<std::size_t>(b) * dim);
-                for (std::size_t d = 0U; d < dim; ++d)
+                if (std::bit_cast<std::uint64_t>(pa[d] + 0.0) != std::bit_cast<std::uint64_t>(pb[d] + 0.0))
                 {
-                    if (pa[d] != pb[d])
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        [[nodiscard]] std::vector<std::uint32_t> deduplicate_flat_points(
+            const double* coords, std::size_t n_points, std::size_t dim
+        )
+        {
+            const std::size_t cap = std::max<std::size_t>(16U, std::bit_ceil(n_points * 2U));
+            const std::size_t mask = cap - 1U;
+            std::vector<std::uint32_t> table(cap, k_no_neighbor);
+            std::vector<std::uint32_t> first_orig_idx;
+            first_orig_idx.reserve(n_points);
+
+            for (std::size_t i = 0U; i < n_points; ++i)
+            {
+                const double* pi = coords + (i * dim);
+                std::size_t slot = static_cast<std::size_t>(hash_flat_point(pi, dim)) & mask;
+                for (;;)
+                {
+                    const std::uint32_t cur = table[slot];
+                    if (cur == k_no_neighbor)
                     {
-                        return false;
+                        const auto idx = static_cast<std::uint32_t>(i);
+                        table[slot] = idx;
+                        first_orig_idx.push_back(idx);
+                        break;
                     }
+                    const double* pc = coords + (static_cast<std::size_t>(cur) * dim);
+                    if (flat_points_equal(pc, pi, dim))
+                    {
+                        break;
+                    }
+                    slot = (slot + 1U) & mask;
                 }
-                return true;
             }
-        };
+            return first_orig_idx;
+        }
 
         /// @brief Computes affine dimension via pivoted Modified Gram-Schmidt on shifted unique points.
         [[nodiscard]] std::size_t estimate_affine_dim(
@@ -222,20 +251,9 @@ namespace cxxinterp::detail
             return std::unexpected(InterpolateError::insufficient_points(dim + 1U, n_points));
         }
 
-        // Deduplicate identical points, preserving the smallest original index.
-        const FlatPointHash hasher{.coords = points_row_major.data(), .dim = dim};
-        const FlatPointEq eq{.coords = points_row_major.data(), .dim = dim};
-        std::unordered_map<std::uint32_t, std::uint32_t, FlatPointHash, FlatPointEq> seen(n_points, hasher, eq);
-        std::vector<std::uint32_t> first_orig_idx;
-        first_orig_idx.reserve(n_points);
-        for (std::size_t i = 0U; i < n_points; ++i)
-        {
-            const auto idx = static_cast<std::uint32_t>(i);
-            if (seen.emplace(idx, idx).second)
-            {
-                first_orig_idx.push_back(idx);
-            }
-        }
+        // Deduplicate identical points via a single-allocation flat hash table, preserving first index.
+        const std::vector<std::uint32_t> first_orig_idx =
+            deduplicate_flat_points(points_row_major.data(), n_points, dim);
 
         const std::size_t m = first_orig_idx.size();
         if (m < dim + 1U)
@@ -265,18 +283,17 @@ namespace cxxinterp::detail
             return std::unexpected(InterpolateError::lower_dimensional(affine_dim));
         }
 
-        const NullFileGuard null_err;
+        std::FILE* err_fp = shared_null_file();
         qhT qh_state{};
         qhT* qh = &qh_state;
-        qh_zero(qh, null_err.fp);
+        qh_zero(qh, err_fp);
         const QhullGuard guard{qh};
 
         const char* flags_str = (dim <= 3U) ? "qhull d Qt Qbb Qc Qz Q12" : "qhull d Qt Qbb Qc Qx Q12";
         std::vector<char> flags(flags_str, flags_str + std::strlen(flags_str) + 1U);
 
         const int exitcode = qh_new_qhull(
-            qh, static_cast<int>(dim), static_cast<int>(m), unique_coords.data(), False, flags.data(), nullptr,
-            null_err.fp
+            qh, static_cast<int>(dim), static_cast<int>(m), unique_coords.data(), False, flags.data(), nullptr, err_fp
         );
 
         if (exitcode != 0)
@@ -295,11 +312,12 @@ namespace cxxinterp::detail
         const int expected_verts = static_cast<int>(dim + 1U);
         const int num_unique = static_cast<int>(m);
         std::vector<std::uint32_t> facet_to_simplex(static_cast<std::size_t>(qh->facet_id) + 1U, k_no_neighbor);
+        std::vector<const facetT*> valid_facets;
+        valid_facets.reserve(static_cast<std::size_t>(qh->num_facets));
 
-        std::size_t n_simplices = 0U;
         for (facetT* facet = qh->facet_list; facet != nullptr && facet->next != nullptr; facet = facet->next)
         {
-            if (facet->upperdelaunay)
+            if (facet->upperdelaunay != 0U)
             {
                 continue;
             }
@@ -327,30 +345,30 @@ namespace cxxinterp::detail
             {
                 facet_to_simplex.resize(fid + 1U, k_no_neighbor);
             }
-            facet_to_simplex[fid] = static_cast<std::uint32_t>(n_simplices++);
+            facet_to_simplex[fid] = static_cast<std::uint32_t>(valid_facets.size());
+            valid_facets.push_back(facet);
         }
 
+        const std::size_t n_simplices = valid_facets.size();
         if (n_simplices == 0U)
         {
             return std::unexpected(InterpolateError::lower_dimensional(dim - 1U));
         }
 
         DelaunayTriangulation out;
-        out.simplices.reserve(n_simplices * (dim + 1U));
-        out.neighbors.reserve(n_simplices * (dim + 1U));
+        out.simplices.resize(n_simplices * (dim + 1U));
+        out.neighbors.resize(n_simplices * (dim + 1U));
 
-        for (facetT* facet = qh->facet_list; facet != nullptr && facet->next != nullptr; facet = facet->next)
+        for (std::size_t s = 0U; s < n_simplices; ++s)
         {
-            const auto fid = static_cast<std::size_t>(facet->id);
-            if (fid >= facet_to_simplex.size() || facet_to_simplex[fid] == k_no_neighbor)
-            {
-                continue;
-            }
+            const facetT* facet = valid_facets[s];
+            const std::size_t base = s * (dim + 1U);
             for (int k = 0; k < expected_verts; ++k)
             {
+                const auto uk = static_cast<std::size_t>(k);
                 const auto* vertex = static_cast<const vertexT*>(SETelem_(facet->vertices, k));
                 const int pt_id = qh_pointid(qh, vertex->point);
-                out.simplices.push_back(first_orig_idx[static_cast<std::size_t>(pt_id)]);
+                out.simplices[base + uk] = first_orig_idx[static_cast<std::size_t>(pt_id)];
 
                 const auto* nb = static_cast<const facetT*>(SETelem_(facet->neighbors, k));
                 std::uint32_t nb_id = k_no_neighbor;
@@ -362,7 +380,7 @@ namespace cxxinterp::detail
                         nb_id = facet_to_simplex[nb_fid];
                     }
                 }
-                out.neighbors.push_back(nb_id);
+                out.neighbors[base + uk] = nb_id;
             }
         }
 

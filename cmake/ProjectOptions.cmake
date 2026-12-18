@@ -27,7 +27,7 @@ function(cxxinterp_configure_target target)
             -Wconversion
             -Wsign-conversion
             -fno-fast-math
-            -ffp-contract=off
+            -ffp-contract=fast
             $<$<CXX_COMPILER_ID:Clang>:-Wno-defaulted-function-deleted>
         )
         if(CXXINTERP_ARCH_KEY STREQUAL "x64")
