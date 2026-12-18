@@ -86,6 +86,11 @@ cxxinterp_add_test(scattered.linear_nd
     LABELS unit property negative
 )
 
+cxxinterp_add_test(scattered.subspace_linear_nd
+    SOURCES scattered/subspace_linear_nd_test.cpp
+    LABELS unit property negative verification
+)
+
 cxxinterp_add_test(verification.golden
     SOURCES verification/golden_test.cpp
     LABELS verification integration

@@ -15,3 +15,4 @@
 #include "cxxinterp/oned/ppoly.hpp"
 #include "cxxinterp/scattered/linear_nd.hpp"
 #include "cxxinterp/scattered/nearest_nd.hpp"
+#include "cxxinterp/scattered/subspace_linear_nd.hpp"
