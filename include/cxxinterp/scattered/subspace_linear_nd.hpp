@@ -51,32 +51,37 @@ namespace cxxinterp
         inline constexpr double k_default_normal_rel_tol = 1.0e-9;
         inline constexpr double k_line_merge_rel_tol = 1.0e-14;
 
-        template <typename Fn> struct HintMethodArgTraits;
-
-        template <typename ClassT, typename RetT, typename PtT, typename HintT>
-        struct HintMethodArgTraits<RetT (ClassT::*)(PtT, HintT) const noexcept>
-        {
-            using type = std::remove_cvref_t<HintT>;
-        };
-
         template <typename Interp, typename Pt>
         [[nodiscard]] auto eval_nd_with_optional_hint(
             const Interp& interp, const Pt& pt, std::uint32_t& simplex_cursor
         ) noexcept
         {
-            if constexpr (requires { &Interp::eval_hinted; })
+            SimplexHint native_hint{simplex_cursor};
+            const auto res = interp.eval_hinted(pt, native_hint);
+            simplex_cursor = native_hint.simplex;
+            return res;
+        }
+
+        /// @brief Computes overflow/underflow-immune Euclidean norm via power-of-two exponent scaling.
+        template <std::size_t N> [[nodiscard]] double scaled_l2_norm(const std::array<double, N>& vec) noexcept
+        {
+            double max_abs = 0.0;
+            for (std::size_t i = 0U; i < N; ++i)
             {
-                using NativeHint = typename HintMethodArgTraits<decltype(&Interp::eval_hinted)>::type;
-                NativeHint native_hint{simplex_cursor};
-                const auto res = interp.eval_hinted(pt, native_hint);
-                simplex_cursor = native_hint.simplex;
-                return res;
+                max_abs = std::max(max_abs, std::abs(vec[i]));
             }
-            else
+            if (!(max_abs > 0.0) || !std::isfinite(max_abs))
             {
-                (void)simplex_cursor;
-                return interp.eval(pt);
+                return max_abs;
             }
+            const int exp = std::ilogb(max_abs);
+            double sum_sq = 0.0;
+            for (std::size_t i = 0U; i < N; ++i)
+            {
+                const double s = std::scalbn(vec[i], -exp);
+                sum_sq += s * s;
+            }
+            return std::scalbn(std::sqrt(sum_sq), exp);
         }
 
         template <typename V> struct SubspaceConstantBackend
@@ -192,7 +197,7 @@ namespace cxxinterp
 
                 const int exp_shift = std::ilogb(max_half_span);
                 res.exp_shift = exp_shift;
-                res.use_exp_shift = (exp_shift < -300) || (exp_shift > 300);
+                res.use_exp_shift = (exp_shift < -50) || (exp_shift > 50);
 
                 // Shift coordinates by exact power-of-two `2^(-exp_shift)` so entries lie in `[-2, 2]`
                 // with zero mantissa rounding and full immunity to extreme-scale overflow/underflow.
@@ -323,7 +328,7 @@ namespace cxxinterp
                                 a_qq += aq * aq;
                                 a_pq += ap * aq;
                             }
-                            if (std::abs(a_pq) <= k_jacobi_eps * std::sqrt(a_pp * a_qq))
+                            if (std::abs(a_pq) <= (k_jacobi_eps * std::sqrt(a_pp)) * std::sqrt(a_qq))
                             {
                                 continue;
                             }
@@ -579,7 +584,8 @@ namespace cxxinterp
                 return std::unexpected(InterpolateError::invalid_parameter_negative("normal_tolerance"));
             }
             normal_tol_ = tolerance;
-            if (std::isinf(tolerance))
+            normal_unbounded_ = std::isinf(tolerance);
+            if (normal_unbounded_)
             {
                 normal_tol_working_sq_ = std::numeric_limits<double>::infinity();
             }
@@ -612,7 +618,7 @@ namespace cxxinterp
                 }
                 else if constexpr (std::is_same_v<T, Line1DBackend>)
                 {
-                    b.edge_eps = detail::k_simplex_eps * tolerance * std::max(1.0, b.span);
+                    b.edge_eps = detail::k_simplex_eps * tolerance * b.span;
                 }
                 else
                 {
@@ -662,7 +668,10 @@ namespace cxxinterp
                 {
                     for (std::size_t d = 0U; d < D; ++d)
                     {
-                        shifted[d] = std::scalbn(x[d] - origin_[d], -exp_shift_);
+                        const double diff = x[d] - origin_[d];
+                        shifted[d] = std::isfinite(diff)
+                            ? std::scalbn(diff, -exp_shift_)
+                            : (std::scalbn(x[d], -exp_shift_) - std::scalbn(origin_[d], -exp_shift_));
                     }
                 }
                 else
@@ -673,9 +682,10 @@ namespace cxxinterp
                     }
                 }
 
-                if (affine_dim_ < D && std::isfinite(normal_tol_working_sq_))
+                if (affine_dim_ < D && !normal_unbounded_)
                 {
                     double normal_d2 = 0.0;
+                    std::array<double, kDimSlots> normal_comp{};
                     for (std::size_t r = affine_dim_; r < D; ++r)
                     {
                         double dot = 0.0;
@@ -683,11 +693,45 @@ namespace cxxinterp
                         {
                             dot += frame_[r][d] * shifted[d];
                         }
+                        normal_comp[r] = dot;
                         normal_d2 += dot * dot;
                     }
-                    if (!(normal_d2 <= normal_tol_working_sq_))
+                    if (std::isfinite(normal_d2) && std::isfinite(normal_tol_working_sq_)
+                        && normal_tol_working_sq_ >= std::numeric_limits<double>::min())
                     {
-                        return std::nullopt;
+                        if (!(normal_d2 <= normal_tol_working_sq_))
+                        {
+                            return std::nullopt;
+                        }
+                    }
+                    else
+                    {
+                        double max_c = 0.0;
+                        for (std::size_t r = affine_dim_; r < D; ++r)
+                        {
+                            max_c = std::max(max_c, std::abs(normal_comp[r]));
+                        }
+                        if (!std::isfinite(max_c))
+                        {
+                            return std::nullopt;
+                        }
+                        double normal_dist = 0.0;
+                        if (max_c > 0.0)
+                        {
+                            const int c_exp = std::ilogb(max_c);
+                            double s2 = 0.0;
+                            for (std::size_t r = affine_dim_; r < D; ++r)
+                            {
+                                const double sc = std::scalbn(normal_comp[r], -c_exp);
+                                s2 += sc * sc;
+                            }
+                            const int out_exp = use_exp_shift_ ? (c_exp + exp_shift_) : c_exp;
+                            normal_dist = std::scalbn(std::sqrt(s2), out_exp);
+                        }
+                        if (!(normal_dist <= normal_tol_))
+                        {
+                            return std::nullopt;
+                        }
                     }
                 }
 
@@ -925,7 +969,7 @@ namespace cxxinterp
                     final_min,
                     final_max,
                     final_span,
-                    detail::k_simplex_eps * std::max(1.0, final_span),
+                    detail::k_simplex_eps * final_span,
                 };
                 return std::pair<Line1DBackend, std::size_t>{std::move(backend), seg_count};
             }
@@ -972,12 +1016,8 @@ namespace cxxinterp
                     ? std::scalbn(std::sqrt(max_pt_normal_sq), subspace.exp_shift)
                     : std::sqrt(max_pt_normal_sq);
 
-                double origin_norm_sq = 0.0;
-                for (std::size_t d = 0U; d < D; ++d)
-                {
-                    origin_norm_sq += subspace.origin[d] * subspace.origin[d];
-                }
-                const double origin_jitter = 100.0 * std::numeric_limits<double>::epsilon() * std::sqrt(origin_norm_sq);
+                const double origin_norm = detail::scaled_l2_norm<kDimSlots>(subspace.origin);
+                const double origin_jitter = 100.0 * std::numeric_limits<double>::epsilon() * origin_norm;
                 const double spread_band = detail::k_default_normal_rel_tol * subspace.max_spread;
                 return std::max(2.0 * max_pt_normal, spread_band) + origin_jitter;
             }
@@ -1054,7 +1094,6 @@ namespace cxxinterp
                             (void)out.apply_normal_tolerance(0.0);
                             return out;
                         }
-                        final_rank = D - 1U;
                     }
                 }
 
@@ -1137,6 +1176,7 @@ namespace cxxinterp
         int exp_shift_ = 0;
         bool use_exp_shift_ = false;
         bool direct_full_dim_ = false;
+        bool normal_unbounded_ = false;
         double normal_tol_ = 0.0;
         double normal_tol_working_sq_ = 0.0;
         double simplex_tol_ = 1.0;

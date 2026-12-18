@@ -283,6 +283,77 @@ namespace
         }
         EXPECT_EQ(tiny_sub->affine_dim(), 2U);
         EXPECT_NEAR(tiny_sub->eval({0.5 * k_tiny, 0.5 * k_tiny, k_tiny}).value_or(k_nan), 2.5, 1.0e-12);
+        auto tiny_slab = tiny_sub->with_normal_tolerance(1.0);
+        ASSERT_TRUE(tiny_slab.has_value());
+        EXPECT_NEAR(tiny_slab->eval({0.5 * k_tiny, 0.5 * k_tiny, 0.5}).value_or(k_nan), 2.5, 1.0e-12);
+        EXPECT_FALSE(tiny_slab->eval({0.5 * k_tiny, 0.5 * k_tiny, 2.0}).has_value());
+
+        // Extreme super-scale (1e+180) coplanar points preserve finite normal_tolerance and reject off-plane queries.
+        constexpr double k_huge = 1.0e+180;
+        const std::vector<std::array<double, 3>> huge_pts{
+            {   0.0,    0.0, k_huge},
+            {k_huge,    0.0, k_huge},
+            {   0.0, k_huge, k_huge},
+            {k_huge, k_huge, k_huge},
+        };
+        auto huge_sub = SubspaceLinearNDInterpolator<3>::create(huge_pts, tiny_vals);
+        ASSERT_TRUE(huge_sub.has_value());
+        EXPECT_EQ(huge_sub->affine_dim(), 2U);
+        EXPECT_TRUE(std::isfinite(huge_sub->normal_tolerance()));
+        EXPECT_NEAR(huge_sub->eval({0.5 * k_huge, 0.5 * k_huge, k_huge}).value_or(k_nan), 2.5, 1.0e-12);
+        EXPECT_FALSE(huge_sub->eval({0.5 * k_huge, 0.5 * k_huge, 2.0 * k_huge}).has_value());
+
+        // Large-scale (1e+80, 1e+90, 1e+180) and large-offset (origin = 1e+15) full-rank 3D tetrahedra stay 3D.
+        for (const double s : {1.0e80, 1.0e90, 1.0e180})
+        {
+            const std::vector<std::array<double, 3>> scaled_tet{
+                {0.0, 0.0, 0.0},
+                {  s, 0.0, 0.0},
+                {0.0,   s, 0.0},
+                {0.0, 0.0,   s},
+            };
+            auto tet_sub = SubspaceLinearNDInterpolator<3>::create(scaled_tet, tiny_vals);
+            ASSERT_TRUE(tet_sub.has_value());
+            EXPECT_EQ(tet_sub->affine_dim(), 3U);
+            EXPECT_NEAR(tet_sub->eval({0.25 * s, 0.25 * s, 0.25 * s}).value_or(k_nan), 2.5, 1.0e-12);
+        }
+        {
+            constexpr double k_off = 1.0e15;
+            const std::vector<std::array<double, 3>> offset_tet{
+                {k_off + 0.0, k_off + 0.0, k_off + 0.0},
+                {k_off + 1.0, k_off + 0.0, k_off + 0.0},
+                {k_off + 0.0, k_off + 1.0, k_off + 0.0},
+                {k_off + 0.0, k_off + 0.0, k_off + 1.0},
+            };
+            auto off_sub = SubspaceLinearNDInterpolator<3>::create(offset_tet, tiny_vals);
+            ASSERT_TRUE(off_sub.has_value());
+            EXPECT_EQ(off_sub->affine_dim(), 3U);
+            EXPECT_NEAR(off_sub->eval({k_off + 0.25, k_off + 0.25, k_off + 0.25}).value_or(k_nan), 2.5, 1.0e-11);
+        }
+
+        // Subnormal/huge finite with_normal_tolerance bounds and tiny 1D segment out-of-domain rejection.
+        {
+            const std::vector<std::array<double, 3>> seg_tiny_pts{
+                {    0.0, 0.0, 0.0},
+                {1.0e-15, 0.0, 0.0},
+            };
+            const std::vector<double> seg_tiny_vals{10.0, 20.0};
+            auto seg_tiny = SubspaceLinearNDInterpolator<3>::create(seg_tiny_pts, seg_tiny_vals);
+            ASSERT_TRUE(seg_tiny.has_value());
+            EXPECT_EQ(seg_tiny->affine_dim(), 1U);
+            EXPECT_NEAR(seg_tiny->eval({0.5e-15, 0.0, 0.0}).value_or(k_nan), 15.0, 1.0e-12);
+            EXPECT_FALSE(seg_tiny->eval({10.0e-15, 0.0, 0.0}).has_value());
+
+            auto seg_subnorm_tol = seg_tiny->with_normal_tolerance(1.0e-200);
+            ASSERT_TRUE(seg_subnorm_tol.has_value());
+            EXPECT_NEAR(seg_subnorm_tol->eval({0.5e-15, 0.5e-200, 0.0}).value_or(k_nan), 15.0, 1.0e-12);
+            EXPECT_FALSE(seg_subnorm_tol->eval({0.5e-15, 2.0e-200, 0.0}).has_value());
+
+            auto seg_huge_tol = seg_tiny->with_normal_tolerance(1.0e200);
+            ASSERT_TRUE(seg_huge_tol.has_value());
+            EXPECT_NEAR(seg_huge_tol->eval({0.5e-15, 0.5e200, 0.0}).value_or(k_nan), 15.0, 1.0e-12);
+            EXPECT_FALSE(seg_huge_tol->eval({0.5e-15, 2.0e200, 0.0}).has_value());
+        }
 
         // Rescaled anisotropic tilted plane (km in x,y vs mm in z: z = 1e-6 * x + 2e-6 * y).
         const std::vector<std::array<double, 3>> aniso_pts{
