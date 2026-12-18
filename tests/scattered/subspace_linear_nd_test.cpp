@@ -288,6 +288,17 @@ namespace
         EXPECT_NEAR(tiny_slab->eval({0.5 * k_tiny, 0.5 * k_tiny, 0.5}).value_or(k_nan), 2.5, 1.0e-12);
         EXPECT_FALSE(tiny_slab->eval({0.5 * k_tiny, 0.5 * k_tiny, 2.0}).has_value());
 
+        // Cross-scale normal offsets (`z = 1e+150` on a `1e-180` plane) under `+infinity` extrusion and wide finite
+        // slab.
+        auto tiny_extruded = tiny_sub->with_normal_tolerance(std::numeric_limits<double>::infinity());
+        ASSERT_TRUE(tiny_extruded.has_value());
+        EXPECT_NEAR(tiny_extruded->eval({0.5 * k_tiny, 0.5 * k_tiny, 1.0e150}).value_or(k_nan), 2.5, 1.0e-12);
+
+        auto tiny_wide_slab = tiny_sub->with_normal_tolerance(1.0e160);
+        ASSERT_TRUE(tiny_wide_slab.has_value());
+        EXPECT_NEAR(tiny_wide_slab->eval({0.5 * k_tiny, 0.5 * k_tiny, 1.0e150}).value_or(k_nan), 2.5, 1.0e-12);
+        EXPECT_FALSE(tiny_wide_slab->eval({0.5 * k_tiny, 0.5 * k_tiny, 1.0e170}).has_value());
+
         // Extreme super-scale (1e+180) coplanar points preserve finite normal_tolerance and reject off-plane queries.
         constexpr double k_huge = 1.0e+180;
         const std::vector<std::array<double, 3>> huge_pts{
@@ -302,6 +313,41 @@ namespace
         EXPECT_TRUE(std::isfinite(huge_sub->normal_tolerance()));
         EXPECT_NEAR(huge_sub->eval({0.5 * k_huge, 0.5 * k_huge, k_huge}).value_or(k_nan), 2.5, 1.0e-12);
         EXPECT_FALSE(huge_sub->eval({0.5 * k_huge, 0.5 * k_huge, 2.0 * k_huge}).has_value());
+
+        // Asymmetric near-DBL_MAX (`[-1e308, +1e308]`) collinear and coplanar point sets avoid `pt - origin` overflow.
+        {
+            constexpr double k_near_max = 1.0e308;
+            std::vector<std::array<double, 3>> asym_pts;
+            std::vector<double> asym_vals;
+            asym_pts.push_back({-k_near_max, 0.0, 0.0});
+            asym_vals.push_back(0.0);
+            for (int idx = 1; idx <= 20; ++idx)
+            {
+                const double coord = k_near_max * (0.9 + (0.005 * static_cast<double>(idx)));
+                asym_pts.push_back({coord, 0.0, 0.0});
+                asym_vals.push_back(coord / k_near_max);
+            }
+            auto asym_line = SubspaceLinearNDInterpolator<3>::create(asym_pts, asym_vals);
+            ASSERT_TRUE(asym_line.has_value());
+            EXPECT_EQ(asym_line->affine_dim(), 1U);
+            EXPECT_TRUE(std::isfinite(asym_line->normal_tolerance()));
+            EXPECT_TRUE(asym_line->eval({0.0, 0.0, 0.0}).has_value());
+            EXPECT_FALSE(asym_line->eval({0.0, k_near_max, 0.0}).has_value());
+
+            const std::vector<std::array<double, 3>> top_plane_pts{
+                {0.0, 0.0, k_near_max},
+                {1.0, 0.0, k_near_max},
+                {0.0, 1.0, k_near_max},
+                {1.0, 1.0, k_near_max},
+            };
+            auto top_plane = SubspaceLinearNDInterpolator<3>::create(top_plane_pts, tiny_vals);
+            ASSERT_TRUE(top_plane.has_value());
+            EXPECT_EQ(top_plane->affine_dim(), 2U);
+            EXPECT_TRUE(std::isfinite(top_plane->normal_tolerance()));
+            auto top_extruded = top_plane->with_normal_tolerance(std::numeric_limits<double>::infinity());
+            ASSERT_TRUE(top_extruded.has_value());
+            EXPECT_NEAR(top_extruded->eval({0.5, 0.5, -k_near_max}).value_or(k_nan), 2.5, 1.0e-12);
+        }
 
         // Large-scale (1e+80, 1e+90, 1e+180) and large-offset (origin = 1e+15) full-rank 3D tetrahedra stay 3D.
         for (const double s : {1.0e80, 1.0e90, 1.0e180})
@@ -425,6 +471,18 @@ namespace
         };
         const std::vector<double> line_vals{0.0, 10.0, 20.0};
         const auto line = SubspaceLinearNDInterpolator<3>::create(line_pts, line_vals).value();
+        constexpr double k_tiny_alloc = 1.0e-180;
+        const std::vector<std::array<double, 3>> tiny_alloc_pts{
+            {         0.0,          0.0, k_tiny_alloc},
+            {k_tiny_alloc,          0.0, k_tiny_alloc},
+            {         0.0, k_tiny_alloc, k_tiny_alloc},
+            {k_tiny_alloc, k_tiny_alloc, k_tiny_alloc},
+        };
+        const std::vector<double> tiny_alloc_vals{1.0, 2.0, 3.0, 4.0};
+        const auto tiny_extruded_alloc = SubspaceLinearNDInterpolator<3>::create(tiny_alloc_pts, tiny_alloc_vals)
+                                             .value()
+                                             .with_normal_tolerance(std::numeric_limits<double>::infinity())
+                                             .value();
 
         std::vector<std::array<double, 3>> queries(1024U);
         for (std::size_t k = 0U; k < queries.size(); ++k)
@@ -450,6 +508,8 @@ namespace
             const double v3 = plane.eval_or({9.0, 9.0, 9.0}, -5.0);
             const auto v4 = line.eval({0.5, 1.0, 1.5});
             const auto v5 = line.eval_hinted({1.5, 3.0, 4.5}, h_line);
+            const auto v6 = tiny_extruded_alloc.eval({0.5 * k_tiny_alloc, 0.5 * k_tiny_alloc, 1.0e150});
+            touch_for_test(&v6);
             ASSERT_TRUE(plane.eval_batch_into(queries, serial, -1.0).has_value());
             ASSERT_TRUE(plane.eval_batch_into_par(queries, parallel, -1.0).has_value());
 

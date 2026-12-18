@@ -62,17 +62,24 @@ namespace cxxinterp
             return res;
         }
 
-        /// @brief Computes overflow/underflow-immune Euclidean norm via power-of-two exponent scaling.
-        template <std::size_t N> [[nodiscard]] double scaled_l2_norm(const std::array<double, N>& vec) noexcept
+        /// @brief Computes `factor * ||vec||_2` with power-of-two exponent scaling so near-`DBL_MAX` vectors
+        /// multiplied by small relative tolerances (`factor <= 1`) never overflow intermediate norms.
+        template <std::size_t N>
+        [[nodiscard]] double scaled_l2_norm_times(const std::array<double, N>& vec, double factor = 1.0) noexcept
         {
             double max_abs = 0.0;
             for (std::size_t i = 0U; i < N; ++i)
             {
-                max_abs = std::max(max_abs, std::abs(vec[i]));
+                const double a = std::abs(vec[i]);
+                if (!std::isfinite(a))
+                {
+                    return std::numeric_limits<double>::quiet_NaN();
+                }
+                max_abs = std::max(max_abs, a);
             }
-            if (!(max_abs > 0.0) || !std::isfinite(max_abs))
+            if (!(max_abs > 0.0))
             {
-                return max_abs;
+                return 0.0;
             }
             const int exp = std::ilogb(max_abs);
             double sum_sq = 0.0;
@@ -81,7 +88,20 @@ namespace cxxinterp
                 const double s = std::scalbn(vec[i], -exp);
                 sum_sq += s * s;
             }
-            return std::scalbn(std::sqrt(sum_sq), exp);
+            return std::scalbn(factor * std::sqrt(sum_sq), exp);
+        }
+
+        /// @brief Computes `(a - b) * 2^(-exp_shift)` (when `use_exp_shift`) without overflowing `a - b` near
+        /// `DBL_MAX`.
+        [[nodiscard]] inline double shifted_diff(double a, double b, int exp_shift, bool use_exp_shift) noexcept
+        {
+            const double diff = a - b;
+            if (!use_exp_shift)
+            {
+                return diff;
+            }
+            return std::isfinite(diff) ? std::scalbn(diff, -exp_shift)
+                                       : (std::scalbn(a, -exp_shift) - std::scalbn(b, -exp_shift));
         }
 
         template <typename V> struct SubspaceConstantBackend
@@ -132,6 +152,7 @@ namespace cxxinterp
             std::array<std::array<double, kSlots>, kSlots> frame{};
             std::array<double, kSlots> singular_values{};
             double max_spread = 0.0;
+            double max_spread_scaled = 0.0;
             int exp_shift = 0;
             bool use_exp_shift = false;
             std::size_t rank = 0U;
@@ -231,7 +252,8 @@ namespace cxxinterp
                     }
                     max_dist_sq_scaled = std::max(max_dist_sq_scaled, d2);
                 }
-                res.max_spread = std::scalbn(std::sqrt(max_dist_sq_scaled), exp_shift);
+                res.max_spread_scaled = std::sqrt(max_dist_sq_scaled);
+                res.max_spread = std::scalbn(res.max_spread_scaled, exp_shift);
 
                 // Compress `m x D` centered matrix `work` into `D x D` matrix `r_mat` via Householder QR.
                 std::array<std::array<double, D>, D> r_mat{};
@@ -663,57 +685,120 @@ namespace cxxinterp
                 }
 
                 const std::array<double, D> x = scaling_.has_value() ? scaling_->apply(point) : point;
-                std::array<double, D> shifted{};
-                if (use_exp_shift_)
+                if (scaling_.has_value() && !detail::point_all_finite(x))
                 {
-                    for (std::size_t d = 0U; d < D; ++d)
-                    {
-                        const double diff = x[d] - origin_[d];
-                        shifted[d] = std::isfinite(diff)
-                            ? std::scalbn(diff, -exp_shift_)
-                            : (std::scalbn(x[d], -exp_shift_) - std::scalbn(origin_[d], -exp_shift_));
-                    }
+                    return std::nullopt;
                 }
-                else
+
+                std::array<double, D> shifted{};
+                bool shifted_finite = true;
+                for (std::size_t d = 0U; d < D; ++d)
                 {
+                    const double s = detail::shifted_diff(x[d], origin_[d], exp_shift_, use_exp_shift_);
+                    shifted[d] = s;
+                    shifted_finite = shifted_finite && std::isfinite(s);
+                }
+
+                // Fallback vector `dx = (x - origin_) * 2^(-dx_exp)` used only when `shifted` overflows `DBL_MAX`
+                // (e.g. a sub-scale `1e-180` subspace extruded to `z = 1e150`, or `z = +1e308` extruded to `-1e308`),
+                // projecting onto `frame_` BEFORE scaling by `2^(-exp_shift_)` to prevent `0.0 * (+inf) = NaN`.
+                std::array<double, D> dx{};
+                int dx_exp = 0;
+                if (!shifted_finite)
+                {
+                    bool raw_dx_finite = true;
                     for (std::size_t d = 0U; d < D; ++d)
                     {
-                        shifted[d] = x[d] - origin_[d];
+                        dx[d] = x[d] - origin_[d];
+                        raw_dx_finite = raw_dx_finite && std::isfinite(dx[d]);
+                    }
+                    if (!raw_dx_finite)
+                    {
+                        dx_exp = 1;
+                        for (std::size_t d = 0U; d < D; ++d)
+                        {
+                            dx[d] = (0.5 * x[d]) - (0.5 * origin_[d]);
+                            if (!std::isfinite(dx[d]))
+                            {
+                                return std::nullopt;
+                            }
+                        }
                     }
                 }
 
                 if (affine_dim_ < D && !normal_unbounded_)
                 {
-                    double normal_d2 = 0.0;
-                    std::array<double, kDimSlots> normal_comp{};
-                    for (std::size_t r = affine_dim_; r < D; ++r)
+                    if (shifted_finite)
                     {
-                        double dot = 0.0;
-                        for (std::size_t d = 0U; d < D; ++d)
+                        double normal_d2 = 0.0;
+                        std::array<double, kDimSlots> normal_comp{};
+                        for (std::size_t r = affine_dim_; r < D; ++r)
                         {
-                            dot += frame_[r][d] * shifted[d];
+                            double dot = 0.0;
+                            for (std::size_t d = 0U; d < D; ++d)
+                            {
+                                dot += frame_[r][d] * shifted[d];
+                            }
+                            normal_comp[r] = dot;
+                            normal_d2 += dot * dot;
                         }
-                        normal_comp[r] = dot;
-                        normal_d2 += dot * dot;
-                    }
-                    if (std::isfinite(normal_d2) && std::isfinite(normal_tol_working_sq_)
-                        && normal_tol_working_sq_ >= std::numeric_limits<double>::min())
-                    {
-                        if (!(normal_d2 <= normal_tol_working_sq_))
+                        if (std::isfinite(normal_d2) && std::isfinite(normal_tol_working_sq_)
+                            && normal_tol_working_sq_ >= std::numeric_limits<double>::min())
                         {
-                            return std::nullopt;
+                            if (!(normal_d2 <= normal_tol_working_sq_))
+                            {
+                                return std::nullopt;
+                            }
+                        }
+                        else
+                        {
+                            double max_c = 0.0;
+                            for (std::size_t r = affine_dim_; r < D; ++r)
+                            {
+                                const double c = std::abs(normal_comp[r]);
+                                if (!std::isfinite(c))
+                                {
+                                    return std::nullopt;
+                                }
+                                max_c = std::max(max_c, c);
+                            }
+                            double normal_dist = 0.0;
+                            if (max_c > 0.0)
+                            {
+                                const int c_exp = std::ilogb(max_c);
+                                double s2 = 0.0;
+                                for (std::size_t r = affine_dim_; r < D; ++r)
+                                {
+                                    const double sc = std::scalbn(normal_comp[r], -c_exp);
+                                    s2 += sc * sc;
+                                }
+                                const int out_exp = use_exp_shift_ ? (c_exp + exp_shift_) : c_exp;
+                                normal_dist = std::scalbn(std::sqrt(s2), out_exp);
+                            }
+                            if (!(normal_dist <= normal_tol_))
+                            {
+                                return std::nullopt;
+                            }
                         }
                     }
                     else
                     {
                         double max_c = 0.0;
+                        std::array<double, kDimSlots> normal_comp{};
                         for (std::size_t r = affine_dim_; r < D; ++r)
                         {
-                            max_c = std::max(max_c, std::abs(normal_comp[r]));
-                        }
-                        if (!std::isfinite(max_c))
-                        {
-                            return std::nullopt;
+                            double dot = 0.0;
+                            for (std::size_t d = 0U; d < D; ++d)
+                            {
+                                dot += frame_[r][d] * dx[d];
+                            }
+                            const double c = std::abs(dot);
+                            if (!std::isfinite(c))
+                            {
+                                return std::nullopt;
+                            }
+                            normal_comp[r] = dot;
+                            max_c = std::max(max_c, c);
                         }
                         double normal_dist = 0.0;
                         if (max_c > 0.0)
@@ -725,8 +810,7 @@ namespace cxxinterp
                                 const double sc = std::scalbn(normal_comp[r], -c_exp);
                                 s2 += sc * sc;
                             }
-                            const int out_exp = use_exp_shift_ ? (c_exp + exp_shift_) : c_exp;
-                            normal_dist = std::scalbn(std::sqrt(s2), out_exp);
+                            normal_dist = std::scalbn(std::sqrt(s2), c_exp + dx_exp);
                         }
                         if (!(normal_dist <= normal_tol_))
                         {
@@ -734,6 +818,26 @@ namespace cxxinterp
                         }
                     }
                 }
+
+                const auto project_axis = [&](std::size_t r) noexcept -> double
+                {
+                    if (shifted_finite)
+                    {
+                        double dot = 0.0;
+                        for (std::size_t d = 0U; d < D; ++d)
+                        {
+                            dot += frame_[r][d] * shifted[d];
+                        }
+                        return dot;
+                    }
+                    double dot = 0.0;
+                    for (std::size_t d = 0U; d < D; ++d)
+                    {
+                        dot += frame_[r][d] * dx[d];
+                    }
+                    const int tang_shift = use_exp_shift_ ? (dx_exp - exp_shift_) : dx_exp;
+                    return std::scalbn(dot, tang_shift);
+                };
 
                 return std::visit(
                     [&](const auto& b) noexcept -> std::optional<V>
@@ -745,11 +849,7 @@ namespace cxxinterp
                     }
                     else if constexpr (std::is_same_v<T, Line1DBackend>)
                     {
-                        double u = 0.0;
-                        for (std::size_t d = 0U; d < D; ++d)
-                        {
-                            u += frame_[0U][d] * shifted[d];
-                        }
+                        double u = project_axis(0U);
                         if (u >= b.u_min - b.edge_eps && u < b.u_min)
                         {
                             u = b.u_min;
@@ -774,12 +874,7 @@ namespace cxxinterp
                         PointK uk{};
                         for (std::size_t r = 0U; r < K; ++r)
                         {
-                            double dot = 0.0;
-                            for (std::size_t d = 0U; d < D; ++d)
-                            {
-                                dot += frame_[r][d] * shifted[d];
-                            }
-                            uk[r] = dot;
+                            uk[r] = project_axis(r);
                         }
                         if (use_hint)
                         {
@@ -804,19 +899,11 @@ namespace cxxinterp
             for (std::size_t i = 0U; i < n; ++i)
             {
                 std::array<double, D> shifted{};
-                if (subspace.use_exp_shift)
+                for (std::size_t d = 0U; d < D; ++d)
                 {
-                    for (std::size_t d = 0U; d < D; ++d)
-                    {
-                        shifted[d] = std::scalbn(working_pts[i][d] - subspace.origin[d], -subspace.exp_shift);
-                    }
-                }
-                else
-                {
-                    for (std::size_t d = 0U; d < D; ++d)
-                    {
-                        shifted[d] = working_pts[i][d] - subspace.origin[d];
-                    }
+                    shifted[d] = detail::shifted_diff(
+                        working_pts[i][d], subspace.origin[d], subspace.exp_shift, subspace.use_exp_shift
+                    );
                 }
                 for (std::size_t r = 0U; r < K; ++r)
                 {
@@ -899,9 +986,9 @@ namespace cxxinterp
                     double u = 0.0;
                     for (std::size_t d = 0U; d < D; ++d)
                     {
-                        const double s = subspace.use_exp_shift
-                            ? std::scalbn(working_pts[i][d] - subspace.origin[d], -subspace.exp_shift)
-                            : (working_pts[i][d] - subspace.origin[d]);
+                        const double s = detail::shifted_diff(
+                            working_pts[i][d], subspace.origin[d], subspace.exp_shift, subspace.use_exp_shift
+                        );
                         u += subspace.frame[0U][d] * s;
                     }
                     knots[i] = KnotEntry{u, i};
@@ -1003,9 +1090,9 @@ namespace cxxinterp
                         double dot = 0.0;
                         for (std::size_t d = 0U; d < D; ++d)
                         {
-                            const double s = subspace.use_exp_shift
-                                ? std::scalbn(pt[d] - subspace.origin[d], -subspace.exp_shift)
-                                : (pt[d] - subspace.origin[d]);
+                            const double s = detail::shifted_diff(
+                                pt[d], subspace.origin[d], subspace.exp_shift, subspace.use_exp_shift
+                            );
                             dot += subspace.frame[r][d] * s;
                         }
                         d2 += dot * dot;
@@ -1016,9 +1103,12 @@ namespace cxxinterp
                     ? std::scalbn(std::sqrt(max_pt_normal_sq), subspace.exp_shift)
                     : std::sqrt(max_pt_normal_sq);
 
-                const double origin_norm = detail::scaled_l2_norm<kDimSlots>(subspace.origin);
-                const double origin_jitter = 100.0 * std::numeric_limits<double>::epsilon() * origin_norm;
-                const double spread_band = detail::k_default_normal_rel_tol * subspace.max_spread;
+                const double origin_jitter = detail::scaled_l2_norm_times<kDimSlots>(
+                    subspace.origin, 100.0 * std::numeric_limits<double>::epsilon()
+                );
+                const double spread_band = (subspace.max_spread_scaled > 0.0)
+                    ? std::scalbn(detail::k_default_normal_rel_tol * subspace.max_spread_scaled, subspace.exp_shift)
+                    : 0.0;
                 return std::max(2.0 * max_pt_normal, spread_band) + origin_jitter;
             }
         }
