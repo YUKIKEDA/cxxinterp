@@ -1,0 +1,186 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: static and public header checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Formatting (clang-format 22.1.3)
+        run: |
+          python -m pip install clang-format==22.1.3
+          clang-format --dry-run --Werror $(git ls-files 'include/*.hpp' 'src/*.hpp' 'src/*.cpp' 'tests/*.hpp' 'tests/*.cpp' 'benchmarks/*.hpp' 'benchmarks/*.cpp')
+      - name: Public header isolation check
+        run: cmake -DINCLUDE_DIR=include -P cmake/CheckPublicHeaders.cmake
+
+  linux:
+    name: build and test (linux, gcc 14, ${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [linux-debug, linux-release, linux-sanitize]
+    env:
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout vcpkg baseline
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          path: out/vcpkg
+          fetch-depth: 0
+      - name: vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: out/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+      - name: Bootstrap vcpkg
+        run: |
+          mkdir -p out/vcpkg-cache
+          ./out/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          echo "VCPKG_ROOT=$GITHUB_WORKSPACE/out/vcpkg" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$GITHUB_WORKSPACE/out/vcpkg-cache" >> "$GITHUB_ENV"
+      - name: Ensure toolchain
+        run: |
+          missing=""
+          command -v ninja >/dev/null || missing="$missing ninja-build"
+          command -v g++-14 >/dev/null || missing="$missing g++-14"
+          command -v pkg-config >/dev/null || missing="$missing pkg-config"
+          if [ -n "$missing" ]; then
+            sudo apt-get update && sudo apt-get install -y $missing
+          fi
+          ninja --version
+          g++-14 --version
+      - name: Configure, build, and test
+        run: |
+          cmake --preset ${{ matrix.preset }}
+          cmake --build --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }}
+      - name: clang-tidy (21.1.1)
+        if: matrix.preset == 'linux-debug'
+        run: |
+          pipx install clang-tidy==21.1.1
+          OMP_INC=$(mktemp -d)
+          cp "$(g++-14 -print-file-name=include/omp.h)" "$OMP_INC/"
+          clang-tidy -p out/build/linux-debug --extra-arg="-isystem$OMP_INC" --quiet $(git ls-files 'src/*.cpp' 'tests/*.cpp')
+
+  windows:
+    name: build and test (windows, msvc)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout vcpkg baseline
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          path: out/vcpkg
+          fetch-depth: 0
+      - name: vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: out/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+      - name: Bootstrap vcpkg
+        run: ./out/vcpkg/bootstrap-vcpkg.bat -disableMetrics
+      - name: Configure vcpkg environment
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out/vcpkg-cache | Out-Null
+          "VCPKG_ROOT=$env:GITHUB_WORKSPACE/out/vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_DEFAULT_BINARY_CACHE=$env:GITHUB_WORKSPACE/out/vcpkg-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compiler version
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 cl
+      - name: Configure
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --preset windows-msvc
+      - name: Build Debug
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset windows-debug
+      - name: Test Debug
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --preset windows-debug
+      - name: Build Release
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 cmake --build --preset windows-release
+      - name: Test Release
+        run: pwsh -NoProfile -File tools/dev/msvc.ps1 ctest --preset windows-release
+
+  benchmark:
+    name: compile benchmark suite (linux, gcc 14)
+    runs-on: ubuntu-24.04
+    env:
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout vcpkg baseline
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          path: out/vcpkg
+          fetch-depth: 0
+      - name: vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: out/vcpkg-cache
+          key: vcpkg-bench-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+      - name: Bootstrap vcpkg
+        run: |
+          mkdir -p out/vcpkg-cache
+          ./out/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          echo "VCPKG_ROOT=$GITHUB_WORKSPACE/out/vcpkg" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$GITHUB_WORKSPACE/out/vcpkg-cache" >> "$GITHUB_ENV"
+      - name: Ensure toolchain
+        run: |
+          missing=""
+          command -v ninja >/dev/null || missing="$missing ninja-build"
+          command -v g++-14 >/dev/null || missing="$missing g++-14"
+          command -v pkg-config >/dev/null || missing="$missing pkg-config"
+          if [ -n "$missing" ]; then
+            sudo apt-get update && sudo apt-get install -y $missing
+          fi
+          ninja --version
+          g++-14 --version
+      - name: Configure and compile benchmarks
+        run: |
+          cmake --preset linux-benchmark
+          cmake --build --preset linux-benchmark --target cxxinterp_bench
+      - name: List registered benchmarks
+        run: out/build/linux-benchmark/benchmarks/cxxinterp_bench --benchmark_list_tests=true | grep '^bm_linear_nd_eval'
+
+  ci:
+    name: ci
+    if: always()
+    needs: [checks, linux, windows, benchmark]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify all required gate jobs succeeded
+        env:
+          CI_NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - << 'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["CI_NEEDS_JSON"])
+          required = ("checks", "linux", "windows", "benchmark")
+          failures = [
+              f"{job}={needs.get(job, {}).get('result')}"
+              for job in required
+              if needs.get(job, {}).get("result") != "success"
+          ]
+          if failures:
+              print("Gate failed:", ", ".join(failures), file=sys.stderr)
+              sys.exit(1)
+          print("All CI quality gates passed:", ", ".join(required))
+          PY

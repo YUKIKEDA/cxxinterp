@@ -23,7 +23,7 @@ namespace
 
     [[nodiscard]] double next_unit(std::uint64_t& state) noexcept
     {
-        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
         return static_cast<double>(state >> 11U) / static_cast<double>(1ULL << 53U);
     }
 
@@ -37,7 +37,7 @@ namespace
             x[i] = static_cast<double>(i) * 0.01;
             y[i] = std::sin(x[i]);
         }
-        for (auto _ : state)
+        for ([[maybe_unused]] auto _ : state)
         {
             auto lin = Linear1D<double>::create(x, y);
             benchmark::DoNotOptimize(lin);
@@ -65,7 +65,7 @@ namespace
             queries[k] = sorted ? static_cast<double>(k) / static_cast<double>(m - 1U) : next_unit(rng);
         }
         std::vector<double> out(m);
-        for (auto _ : state)
+        for ([[maybe_unused]] auto _ : state)
         {
             auto res = lin.eval_batch_into(queries, out, 0.0);
             benchmark::DoNotOptimize(res);
@@ -94,7 +94,7 @@ namespace
             queries[k] = next_unit(rng);
         }
         std::vector<double> out(m);
-        for (auto _ : state)
+        for ([[maybe_unused]] auto _ : state)
         {
             auto res = nr.eval_batch_into(queries, out, 0.0);
             benchmark::DoNotOptimize(res);
@@ -118,7 +118,7 @@ namespace
             }
             vals[i] = static_cast<double>(i);
         }
-        for (auto _ : state)
+        for ([[maybe_unused]] auto _ : state)
         {
             auto nn = NearestNDInterpolator<D>::create(pts, vals);
             benchmark::DoNotOptimize(nn);
@@ -152,7 +152,7 @@ namespace
             }
         }
         std::vector<double> out(m);
-        for (auto _ : state)
+        for ([[maybe_unused]] auto _ : state)
         {
             auto res = par ? nn.eval_batch_into_par(queries, out, 0.0) : nn.eval_batch_into(queries, out, 0.0);
             benchmark::DoNotOptimize(res);
@@ -176,7 +176,7 @@ namespace
             }
             vals[i] = pts[i][0U] + pts[i][1U];
         }
-        for (auto _ : state)
+        for ([[maybe_unused]] auto _ : state)
         {
             auto lin = LinearNDInterpolator<D>::create(pts, vals);
             benchmark::DoNotOptimize(lin);
@@ -210,7 +210,7 @@ namespace
             }
         }
         std::vector<double> out(m);
-        for (auto _ : state)
+        for ([[maybe_unused]] auto _ : state)
         {
             auto res = par ? lin.eval_batch_into_par(queries, out, 0.0) : lin.eval_batch_into(queries, out, 0.0);
             benchmark::DoNotOptimize(res);
