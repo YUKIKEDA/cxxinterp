@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file allocation_test.cpp
-/// @brief Zero-heap-allocation hot-path audit for all 4 interpolators and PPoly.
+/// @brief Zero-heap-allocation hot-path audit for all 5 interpolators and PPoly.
 
 #include "cxxinterp/cxxinterp.hpp"
 
@@ -25,6 +25,8 @@ namespace
     using cxxinterp::NearestNDInterpolator;
     using cxxinterp::PPoly;
     using cxxinterp::SimplexHint;
+    using cxxinterp::SubspaceHint;
+    using cxxinterp::SubspaceLinearNDInterpolator;
     using cxxinterp::test_support::AuditExpectation;
     using cxxinterp::test_support::AuditMode;
     using cxxinterp::test_support::NoAllocationScope;
@@ -55,6 +57,17 @@ namespace
 
         const std::vector<std::array<double, 2>> q2d(256U, std::array<double, 2>{0.3, 0.7});
         std::vector<double> out2d(256U, 0.0);
+
+        const std::vector<std::array<double, 3>> pts3d_plane{
+            {0.0, 0.0, 1.0},
+            {1.0, 0.0, 1.0},
+            {0.0, 1.0, 1.0},
+            {1.0, 1.0, 1.0},
+        };
+        const std::vector<double> vals3d_plane{1.0, 2.0, 3.0, 4.0};
+        const auto sub3d = SubspaceLinearNDInterpolator<3>::create(pts3d_plane, vals3d_plane).value();
+        const std::vector<std::array<double, 3>> q3d(256U, std::array<double, 3>{0.3, 0.7, 1.0});
+        std::vector<double> out3d(256U, 0.0);
 
         // Warm up OpenMP thread pool once before auditing parallel batch evaluation.
         ASSERT_TRUE(lin2d.eval_batch_into_par(q2d, out2d, 0.0).has_value());
@@ -91,7 +104,16 @@ namespace
             ASSERT_TRUE(nr2d.eval_batch_into_par(q2d, out2d, 0.0).has_value());
             ASSERT_TRUE(nr2d_bounded.eval_batch_into(q2d, out2d, 0.0).has_value());
 
+            SubspaceHint sub_h{};
+            const auto v13 = sub3d.eval({0.25, 0.4, 1.0});
+            const auto v14 = sub3d.eval_hinted({0.3, 0.45, 1.0}, sub_h);
+            ASSERT_TRUE(sub3d.eval_batch_into(q3d, out3d, 0.0).has_value());
+            ASSERT_TRUE(sub3d.eval_batch_into_par(q3d, out3d, 0.0).has_value());
+
             touch_for_test(&v1);
+            touch_for_test(&v13);
+            touch_for_test(&v14);
+            touch_for_test(out3d.data());
             touch_for_test(&v2);
             touch_for_test(&v3);
             touch_for_test(&v4);

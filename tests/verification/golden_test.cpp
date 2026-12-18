@@ -156,7 +156,11 @@ namespace
                 for (std::size_t k = 0U; k < queries.size(); ++k)
                 {
                     const auto got = line.eval(queries[k]);
-                    ASSERT_TRUE(got.has_value()) << name;
+                    if (!got.has_value())
+                    {
+                        ADD_FAILURE() << name;
+                        return;
+                    }
                     expect_close(*got, expected[k], 1.0e-14, name);
                     EXPECT_EQ(std::bit_cast<std::uint64_t>(*got), std::bit_cast<std::uint64_t>(batch[k]));
                 }
@@ -340,7 +344,11 @@ namespace
             }
             else
             {
-                ASSERT_TRUE(got.has_value()) << name << " q=" << k;
+                if (!got.has_value())
+                {
+                    ADD_FAILURE() << name << " q=" << k;
+                    return;
+                }
                 EXPECT_LE(std::abs(*got - expected[k]) / scale, 1.0e-13)
                     << name << " q=" << k << " got=" << *got << " want=" << expected[k];
                 EXPECT_EQ(std::bit_cast<std::uint64_t>(*got), std::bit_cast<std::uint64_t>(batch[k]));
@@ -405,14 +413,22 @@ namespace
             }
             else if (!tied[k])
             {
-                ASSERT_TRUE(got.has_value()) << name << " q=" << k;
+                if (!got.has_value())
+                {
+                    ADD_FAILURE() << name << " q=" << k;
+                    return;
+                }
                 EXPECT_EQ(std::bit_cast<std::uint64_t>(*got), std::bit_cast<std::uint64_t>(expected[k]))
                     << name << " q=" << k;
                 EXPECT_EQ(std::bit_cast<std::uint64_t>(*got), std::bit_cast<std::uint64_t>(batch[k]));
             }
             else
             {
-                ASSERT_TRUE(got.has_value()) << name << " q=" << k;
+                if (!got.has_value())
+                {
+                    ADD_FAILURE() << name << " q=" << k;
+                    return;
+                }
                 EXPECT_EQ(std::bit_cast<std::uint64_t>(*got), std::bit_cast<std::uint64_t>(batch[k]));
             }
         }

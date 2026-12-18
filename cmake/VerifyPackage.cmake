@@ -30,6 +30,7 @@ foreach(_hdr IN ITEMS
     "include/cxxinterp/oned/nearest.hpp"
     "include/cxxinterp/scattered/linear_nd.hpp"
     "include/cxxinterp/scattered/nearest_nd.hpp"
+    "include/cxxinterp/scattered/subspace_linear_nd.hpp"
 )
     if(NOT EXISTS "${_install_dir}/${_hdr}")
         message(FATAL_ERROR "Missing installed header ${_hdr}")
@@ -92,6 +93,23 @@ int main() {
     if (!res || std::abs(*res - 3.0) > 1e-12) {
         std::cerr << "LinearND eval mismatch\n";
         return 3;
+    }
+
+    const std::array<std::array<double, 3>, 4> coplanar{
+        std::array<double, 3>{0.0, 0.0, 2.0},
+        std::array<double, 3>{1.0, 0.0, 2.0},
+        std::array<double, 3>{0.0, 1.0, 2.0},
+        std::array<double, 3>{1.0, 1.0, 2.0},
+    };
+    auto sub = cxxinterp::SubspaceLinearNDInterpolator<3>::create(coplanar, vals);
+    if (!sub || sub->affine_dim() != 2U) {
+        std::cerr << "SubspaceLinearND failed\n";
+        return 4;
+    }
+    auto sub_res = sub->eval(std::array<double, 3>{0.25, 0.5, 2.0});
+    if (!sub_res || std::abs(*sub_res - 3.0) > 1e-12) {
+        std::cerr << "SubspaceLinearND eval mismatch\n";
+        return 5;
     }
     return 0;
 }

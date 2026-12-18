@@ -165,9 +165,10 @@ namespace
         ASSERT_EQ(opt_par.size(), queries.size());
         for (std::size_t i = 0U; i < queries.size(); ++i)
         {
-            if (opt_par[i].has_value())
+            const auto& opt_val = opt_par[i];
+            if (opt_val.has_value())
             {
-                EXPECT_DOUBLE_EQ(*opt_par[i], serial[i]);
+                EXPECT_DOUBLE_EQ(*opt_val, serial[i]);
             }
             else
             {

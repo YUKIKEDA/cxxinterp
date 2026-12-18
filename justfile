@@ -4,7 +4,7 @@ msvc_cmd := "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File too
 
 # Configure, build, and run tests for the current OS.
 [windows]
-gate:
+gate: format-check
     {{msvc_cmd}} cmake --preset windows-msvc
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     {{msvc_cmd}} cmake --build --preset windows-debug
@@ -15,12 +15,15 @@ gate:
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     {{msvc_cmd}} ctest --preset windows-release
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    {{msvc_cmd}} powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File tools/dev/cpp_checks.ps1 lint
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 [unix]
-gate:
+gate: format-check
     cmake --preset linux-debug
     cmake --build --preset linux-debug
     ctest --preset linux-debug
+    find src tests -type f -name '*.cpp' | xargs -r clang-tidy -p out/build/linux-debug
     cmake --preset linux-release
     cmake --build --preset linux-release
     ctest --preset linux-release
