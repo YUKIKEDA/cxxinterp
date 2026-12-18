@@ -10,6 +10,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <vector>
@@ -48,6 +49,41 @@ namespace
         ASSERT_TRUE(ap.has_value());
         EXPECT_EQ(ap->degree(), 3U);
         EXPECT_DOUBLE_EQ(ap->eval(2.0).value_or(k_nan), 8.0);
+
+        // Degree-5 general Horner and multi-interval integration preserving even_ and inv_span_.
+        const std::vector<double> bp_even{0.0, 1.0, 2.0, 3.0};
+        const std::vector<double> cf_deg5{
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            2.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            3.0,
+        };
+        auto p5 = PPoly<double>::create(bp_even, cf_deg5, 5U);
+        ASSERT_TRUE(p5.has_value());
+        EXPECT_TRUE(p5->evenly_spaced());
+        EXPECT_DOUBLE_EQ(p5->inv_span(), 1.0);
+        EXPECT_DOUBLE_EQ(p5->eval(1.5).value_or(k_nan), 2.0 + std::pow(0.5, 5));
+        EXPECT_NEAR(p5->integrate(0.0, 3.0).value_or(k_nan), 6.5, 1.0e-13);
+
+        auto dp5 = p5->derivative(2U);
+        ASSERT_TRUE(dp5.has_value());
+        EXPECT_TRUE(dp5->evenly_spaced());
+        EXPECT_DOUBLE_EQ(dp5->inv_span(), 1.0);
+        EXPECT_DOUBLE_EQ(dp5->eval(1.5).value_or(k_nan), 20.0 * std::pow(0.5, 3));
     }
 
     TEST(Linear1DTest, ExactKnotsExtrapolationMultiOutputAndParallel)
@@ -90,6 +126,34 @@ namespace
             return;
         }
         EXPECT_EQ(*m_val, (std::array<float, 2>{1.0F, 2.0F}));
+
+        // Nearly-even grid (within 1/16 slack) exercising locate_guessing ±1 neighbor and sorted/descending batches.
+        std::vector<double> x_near(129U);
+        std::vector<double> y_near(129U);
+        for (std::size_t i = 0U; i < x_near.size(); ++i)
+        {
+            const double jitter = (i > 0U && i + 1U < x_near.size()) ? (0.02 * std::sin(static_cast<double>(i))) : 0.0;
+            x_near[i] = static_cast<double>(i) + jitter;
+            y_near[i] = std::cos(0.1 * x_near[i]);
+        }
+        auto near_lin = Linear1D<double>::create(x_near, y_near);
+        ASSERT_TRUE(near_lin.has_value());
+        EXPECT_TRUE(near_lin->as_ppoly().evenly_spaced());
+
+        std::vector<double> desc_q(512U);
+        for (std::size_t k = 0U; k < desc_q.size(); ++k)
+        {
+            desc_q[k] = 128.0 - (128.0 * static_cast<double>(k) / static_cast<double>(desc_q.size() - 1U));
+        }
+        std::vector<double> desc_out(desc_q.size());
+        ASSERT_TRUE(near_lin->eval_batch_into(desc_q, desc_out, k_nan).has_value());
+        for (std::size_t k = 0U; k < desc_q.size(); ++k)
+        {
+            EXPECT_EQ(
+                std::bit_cast<std::uint64_t>(near_lin->eval(desc_q[k]).value_or(k_nan)),
+                std::bit_cast<std::uint64_t>(desc_out[k])
+            );
+        }
 
         // Hinted and parallel batch bit-identical.
         std::vector<double> queries(10000U);

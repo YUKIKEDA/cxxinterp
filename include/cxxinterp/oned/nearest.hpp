@@ -104,9 +104,9 @@ namespace cxxinterp
         /// @brief Evaluates at `x`, probing `hint` and its neighbors first.
         [[nodiscard]] std::optional<V> eval_hinted(T x, Hint& hint) const noexcept
         {
-            return detail::search_eval_hinted<T, V>(x_, extrapolate_, x, hint, [this](std::size_t i, T q) noexcept {
-                return pick(i, q);
-            });
+            return detail::search_eval_hinted<T, V>(
+                x_, even_, inv_span_, extrapolate_, x, hint, [this](std::size_t i, T q) noexcept { return pick(i, q); }
+            );
         }
 
         /// @brief Evaluates every point in `points` into `out` with zero heap allocations.

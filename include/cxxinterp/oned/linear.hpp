@@ -94,19 +94,21 @@ namespace cxxinterp
         [[nodiscard]] std::optional<V> eval(const T& x) const noexcept
         {
             const auto bp = poly_.breakpoints();
-            const T inv_span = detail::compute_inv_span(bp, poly_.evenly_spaced());
+            const T hi = bp.back();
             return detail::search_eval<T, V>(
-                bp, poly_.evenly_spaced(), inv_span, poly_.extrapolate(), x,
-                [this](std::size_t i, T q) noexcept { return segment(i, q); }
+                bp, poly_.evenly_spaced(), poly_.inv_span(), poly_.extrapolate(), x,
+                [this, bp, hi](std::size_t i, T q) noexcept { return segment(bp, hi, i, q); }
             );
         }
 
         /// @brief Evaluates at `x`, probing `hint` and its neighbors first.
         [[nodiscard]] std::optional<V> eval_hinted(T x, Hint& hint) const noexcept
         {
+            const auto bp = poly_.breakpoints();
+            const T hi = bp.back();
             return detail::search_eval_hinted<T, V>(
-                poly_.breakpoints(), poly_.extrapolate(), x, hint,
-                [this](std::size_t i, T q) noexcept { return segment(i, q); }
+                bp, poly_.evenly_spaced(), poly_.inv_span(), poly_.extrapolate(), x, hint,
+                [this, bp, hi](std::size_t i, T q) noexcept { return segment(bp, hi, i, q); }
             );
         }
 
@@ -116,20 +118,19 @@ namespace cxxinterp
         ) const noexcept
         {
             const auto bp = poly_.breakpoints();
-            const T inv_span = detail::compute_inv_span(bp, poly_.evenly_spaced());
+            const T hi = bp.back();
             return detail::search_eval_batch_into<T, V>(
-                bp, poly_.evenly_spaced(), inv_span, poly_.extrapolate(), points, out, fill,
-                [this](std::size_t i, T q) noexcept { return segment(i, q); }
+                bp, poly_.evenly_spaced(), poly_.inv_span(), poly_.extrapolate(), points, out, fill,
+                [this, bp, hi](std::size_t i, T q) noexcept { return segment(bp, hi, i, q); }
             );
         }
 
     private:
         Linear1D(PPoly<T, V> poly, V last) noexcept : poly_(std::move(poly)), last_(last) {}
 
-        [[nodiscard]] V segment(std::size_t i, T x) const noexcept
+        [[nodiscard]] V segment(std::span<const T> bp, T hi, std::size_t i, T x) const noexcept
         {
-            const auto bp = poly_.breakpoints();
-            if (x == bp[i + 1U])
+            if (x == hi)
             {
                 return last_;
             }

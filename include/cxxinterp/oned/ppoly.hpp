@@ -13,6 +13,7 @@
 #include "cxxinterp/core/value.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <expected>
@@ -88,8 +89,8 @@ namespace cxxinterp
         {
             const std::span<const T> bp_span(breakpoints);
             const bool even = detail::is_evenly_spaced(bp_span);
-            const T inv_span = detail::compute_inv_span(bp_span, even);
-            return PPoly(std::move(breakpoints), std::move(coefficients), degree + 1U, extrapolate, even, inv_span);
+            const T inv = detail::compute_inv_span(bp_span, even);
+            return PPoly(std::move(breakpoints), std::move(coefficients), degree + 1U, extrapolate, even, inv);
         }
 
         /// @brief Returns a copy with updated extrapolation mode.
@@ -122,6 +123,9 @@ namespace cxxinterp
         /// @brief Returns `true` when breakpoints are evenly spaced within 1/16 of the mean step.
         [[nodiscard]] bool evenly_spaced() const noexcept { return even_; }
 
+        /// @brief Returns precomputed `(breakpoints.size() - 1) / (hi - lo)` when `evenly_spaced()` holds, else `0`.
+        [[nodiscard]] T inv_span() const noexcept { return inv_span_; }
+
         /// @brief Evaluates the polynomial at `x`, returning `std::nullopt` for NaN or `Extrapolate::Forbid` outside.
         [[nodiscard]] std::optional<V> eval(const T& x) const noexcept
         {
@@ -135,7 +139,8 @@ namespace cxxinterp
         [[nodiscard]] std::optional<V> eval_hinted(T x, Hint& hint) const noexcept
         {
             return detail::search_eval_hinted<T, V>(
-                breakpoints_, extrapolate_, x, hint, [this](std::size_t i, T q) noexcept { return horner(i, q); }
+                breakpoints_, even_, inv_span_, extrapolate_, x, hint,
+                [this](std::size_t i, T q) noexcept { return horner(i, q); }
             );
         }
 
@@ -162,9 +167,7 @@ namespace cxxinterp
             if (nu > deg)
             {
                 std::vector<V> zeros(breakpoints_.size() - 1U, ValueOps<V, T>::zero());
-                return from_owned(breakpoints_, std::move(zeros), 0U).transform([deriv_extrap](PPoly p) {
-                    return std::move(p).with_extrapolate(deriv_extrap);
-                });
+                return PPoly(breakpoints_, std::move(zeros), 1U, deriv_extrap, even_, inv_span_);
             }
             const std::size_t kept = order_ - nu;
             const std::size_t intervals = breakpoints_.size() - 1U;
@@ -184,9 +187,13 @@ namespace cxxinterp
                     power = power - T(1);
                 }
             }
-            return from_owned(breakpoints_, std::move(coeffs), deg - nu).transform([deriv_extrap](PPoly p) {
-                return std::move(p).with_extrapolate(deriv_extrap);
-            });
+            if (const auto bad = detail::first_failing(std::span<const V>(coeffs), [](const V& v) noexcept {
+                return ValueOps<V, T>::all_finite(v);
+            }))
+            {
+                return std::unexpected(InterpolateError::non_finite(*bad));
+            }
+            return PPoly(breakpoints_, std::move(coeffs), kept, deriv_extrap, even_, inv_span_);
         }
 
         /// @brief Returns the `nu`-th antiderivative (continuous, zeroed at `breakpoints().front()`) as a `PPoly`.
@@ -230,8 +237,8 @@ namespace cxxinterp
                     }
                     coeffs[base + filled] = constant;
                     const T width = breakpoints_[iv + 1U] - breakpoints_[iv];
-                    V acc = ValueOps<V, T>::zero();
-                    for (std::size_t j = 0U; j <= filled; ++j)
+                    V acc = coeffs[base];
+                    for (std::size_t j = 1U; j <= filled; ++j)
                     {
                         acc = ValueOps<V, T>::axpy(coeffs[base + j], width, acc);
                     }
@@ -239,10 +246,14 @@ namespace cxxinterp
                 }
                 top = top + T(1);
             }
+            if (const auto bad = detail::first_failing(std::span<const V>(coeffs), [](const V& v) noexcept {
+                return ValueOps<V, T>::all_finite(v);
+            }))
+            {
+                return std::unexpected(InterpolateError::non_finite(*bad));
+            }
             const Extrapolate anti_extrap = detail::extrapolate_of_antiderivative(extrapolate_);
-            return from_owned(breakpoints_, std::move(coeffs), new_order - 1U).transform([anti_extrap](PPoly p) {
-                return std::move(p).with_extrapolate(anti_extrap);
-            });
+            return PPoly(breakpoints_, std::move(coeffs), new_order, anti_extrap, even_, inv_span_);
         }
 
         /// @brief Evaluates the `nu`-th derivative directly at `x` without allocating.
@@ -274,11 +285,14 @@ namespace cxxinterp
             const T lo = breakpoints_[0U];
             const T hi = breakpoints_[last + 1U];
             const bool inside = (lo <= a) && (b <= hi);
-            auto pieces = [this](T p, T q) noexcept
+            auto locate = [this](T q) noexcept
             {
-                return integral_between(
-                    detail::locate_interval<T>(breakpoints_, p), p, detail::locate_interval<T>(breakpoints_, q), q
-                );
+                return (even_ && inv_span_ > T(0)) ? detail::locate_guessing<T>(breakpoints_, inv_span_, q)
+                                                   : detail::locate_interval<T>(breakpoints_, q);
+            };
+            auto pieces = [this, &locate](T p, T q) noexcept
+            {
+                return integral_between(locate(p), p, locate(q), q);
             };
 
             V total = ValueOps<V, T>::zero();
@@ -314,7 +328,7 @@ namespace cxxinterp
                 const T rest = std::max(T(0), (b - a) - periods * period);
                 if (periods > T(0))
                 {
-                    total = ValueOps<V, T>::axpy(total, periods, pieces(lo, hi));
+                    total = ValueOps<V, T>::axpy(total, periods, integral_between(0U, lo, last, hi));
                 }
                 T offset = std::fmod(a - lo, period);
                 if (offset < T(0))
@@ -329,8 +343,10 @@ namespace cxxinterp
                 }
                 else
                 {
-                    total = ValueOps<V, T>::axpy(total, T(1), pieces(start, hi));
-                    total = ValueOps<V, T>::axpy(total, T(1), pieces(lo, lo + (end - hi)));
+                    total = ValueOps<V, T>::axpy(total, T(1), integral_between(locate(start), start, last, hi));
+                    total = ValueOps<V, T>::axpy(
+                        total, T(1), integral_between(0U, lo, locate(lo + (end - hi)), lo + (end - hi))
+                    );
                 }
             }
             return reversed ? ValueOps<V, T>::axpy(ValueOps<V, T>::zero(), T(-1), total) : total;
@@ -343,14 +359,14 @@ namespace cxxinterp
             std::size_t order,
             Extrapolate extrapolate,
             bool even,
-            T inv_span
+            T inv
         ) noexcept :
             breakpoints_(std::move(breakpoints)),
             coefficients_(std::move(coefficients)),
             order_(order),
             extrapolate_(extrapolate),
             even_(even),
-            inv_span_(inv_span)
+            inv_span_(inv)
         {
         }
 
@@ -384,8 +400,18 @@ namespace cxxinterp
         {
             const T dx = x - breakpoints_[i];
             const std::size_t base = i * order_;
-            V acc = ValueOps<V, T>::zero();
-            for (std::size_t j = 0U; j < order_; ++j)
+            if (order_ == 2U)
+            {
+                return ValueOps<V, T>::axpy(coefficients_[base + 1U], dx, coefficients_[base]);
+            }
+            if (order_ == 4U)
+            {
+                V acc = ValueOps<V, T>::axpy(coefficients_[base + 1U], dx, coefficients_[base]);
+                acc = ValueOps<V, T>::axpy(coefficients_[base + 2U], dx, acc);
+                return ValueOps<V, T>::axpy(coefficients_[base + 3U], dx, acc);
+            }
+            V acc = coefficients_[base];
+            for (std::size_t j = 1U; j < order_; ++j)
             {
                 acc = ValueOps<V, T>::axpy(coefficients_[base + j], dx, acc);
             }
@@ -402,14 +428,15 @@ namespace cxxinterp
             const T dx = x - breakpoints_[i];
             const std::size_t base = i * order_;
             T power = static_cast<T>(order_ - 1U);
-            V acc = ValueOps<V, T>::zero();
-            for (std::size_t j = 0U; j < kept; ++j)
+            V acc =
+                ValueOps<V, T>::axpy(ValueOps<V, T>::zero(), detail::falling_factorial(power, nu), coefficients_[base]);
+            for (std::size_t j = 1U; j < kept; ++j)
             {
+                power = power - T(1);
                 const V scaled = ValueOps<V, T>::axpy(
                     ValueOps<V, T>::zero(), detail::falling_factorial(power, nu), coefficients_[base + j]
                 );
                 acc = ValueOps<V, T>::axpy(scaled, dx, acc);
-                power = power - T(1);
             }
             return acc;
         }
@@ -419,18 +446,53 @@ namespace cxxinterp
             const T dx = x - breakpoints_[i];
             const std::size_t base = i * order_;
             T power = static_cast<T>(order_);
-            V acc = ValueOps<V, T>::zero();
-            for (std::size_t j = 0U; j < order_; ++j)
+            V acc = ValueOps<V, T>::axpy(ValueOps<V, T>::zero(), T(1) / power, coefficients_[base]);
+            for (std::size_t j = 1U; j < order_; ++j)
             {
+                power = power - T(1);
                 const V term = ValueOps<V, T>::axpy(ValueOps<V, T>::zero(), T(1) / power, coefficients_[base + j]);
                 acc = ValueOps<V, T>::axpy(term, dx, acc);
-                power = power - T(1);
+            }
+            return ValueOps<V, T>::axpy(ValueOps<V, T>::zero(), dx, acc);
+        }
+
+        [[nodiscard]] V primitive_with_inv_powers(std::size_t i, T x, std::span<const T> inv_powers) const noexcept
+        {
+            const T dx = x - breakpoints_[i];
+            const std::size_t base = i * order_;
+            V acc = ValueOps<V, T>::axpy(ValueOps<V, T>::zero(), inv_powers[0U], coefficients_[base]);
+            for (std::size_t j = 1U; j < order_; ++j)
+            {
+                const V term = ValueOps<V, T>::axpy(ValueOps<V, T>::zero(), inv_powers[j], coefficients_[base + j]);
+                acc = ValueOps<V, T>::axpy(term, dx, acc);
             }
             return ValueOps<V, T>::axpy(ValueOps<V, T>::zero(), dx, acc);
         }
 
         [[nodiscard]] V integral_between(std::size_t i, T a, std::size_t j, T b) const noexcept
         {
+            static constexpr std::size_t kStackInvPowers = 16U;
+            if (order_ <= kStackInvPowers)
+            {
+                std::array<T, kStackInvPowers> inv_powers{};
+                T power = static_cast<T>(order_);
+                for (std::size_t k = 0U; k < order_; ++k)
+                {
+                    inv_powers[k] = T(1) / power;
+                    power = power - T(1);
+                }
+                const std::span<const T> inv_slice(inv_powers.data(), order_);
+                V sum = ValueOps<V, T>::axpy(
+                    primitive_with_inv_powers(j, b, inv_slice), T(-1), primitive_with_inv_powers(i, a, inv_slice)
+                );
+                for (std::size_t whole = i; whole < j; ++whole)
+                {
+                    sum = ValueOps<V, T>::axpy(
+                        sum, T(1), primitive_with_inv_powers(whole, breakpoints_[whole + 1U], inv_slice)
+                    );
+                }
+                return sum;
+            }
             V sum = ValueOps<V, T>::axpy(primitive(j, b), T(-1), primitive(i, a));
             for (std::size_t whole = i; whole < j; ++whole)
             {

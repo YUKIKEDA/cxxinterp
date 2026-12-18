@@ -23,8 +23,8 @@ namespace cxxinterp
 {
 
     /// @brief Piecewise linear interpolator over the Delaunay triangulation of scattered `D`-D points.
-    /// @details Uses Qhull at construction and evaluates queries via LU-factored barycentric
-    /// coordinates and snake-seeded simplex walks with zero hot-path heap allocations.
+    /// @details Uses Qhull at construction and evaluates queries via explicit inverse barycentric
+    /// transforms (`A^-1`) and snake-seeded simplex walks with zero hot-path heap allocations.
     /// @tparam D Spatial dimension (`D >= 0`).
     /// @tparam V Output value type (`double` or `std::array<double, M>`).
     template <std::size_t D, typename V = double>
@@ -114,10 +114,6 @@ namespace cxxinterp
         /// @brief Evaluates the piecewise linear interpolant at `point`, or `std::nullopt` outside the convex hull.
         [[nodiscard]] std::optional<V> eval(const std::array<double, D>& point) const noexcept
         {
-            if (!detail::point_all_finite(point))
-            {
-                return std::nullopt;
-            }
             if constexpr (D == 0U)
             {
                 return values_[0U];
@@ -129,14 +125,25 @@ namespace cxxinterp
                 {
                     return std::nullopt;
                 }
-                const auto verts = mesh_.vertices(hit->simplex);
-                V acc = ValueOps<V, double>::zero();
-                for (std::size_t k = 0U; k <= D; ++k)
+                return combine_vertices(*hit);
+            }
+        }
+
+        /// @brief Evaluates at `point`, starting the simplex walk from `hint` for spatially coherent queries.
+        [[nodiscard]] std::optional<V> eval_hinted(const std::array<double, D>& point, SimplexHint& hint) const noexcept
+        {
+            if constexpr (D == 0U)
+            {
+                return values_[0U];
+            }
+            else
+            {
+                const auto hit = mesh_.find_hinted(point, hint);
+                if (!hit.has_value())
                 {
-                    const double weight = (k < D) ? hit->coords[k] : hit->last;
-                    acc = ValueOps<V, double>::axpy(acc, weight, values_[verts[k]]);
+                    return std::nullopt;
                 }
-                return acc;
+                return combine_vertices(*hit);
             }
         }
 
@@ -145,6 +152,17 @@ namespace cxxinterp
             mesh_(std::move(mesh)),
             values_(std::move(values))
         {
+        }
+
+        [[nodiscard]] V combine_vertices(const detail::SimplexHit<D>& hit) const noexcept
+        {
+            const auto verts = mesh_.vertices(hit.simplex);
+            V acc = ValueOps<V, double>::axpy(ValueOps<V, double>::zero(), hit.coords[0U], values_[verts[0U]]);
+            for (std::size_t k = 1U; k < D; ++k)
+            {
+                acc = ValueOps<V, double>::axpy(acc, hit.coords[k], values_[verts[k]]);
+            }
+            return ValueOps<V, double>::axpy(acc, hit.last, values_[verts[D]]);
         }
 
         [[nodiscard]] static std::expected<LinearNDInterpolator, InterpolateError> build(

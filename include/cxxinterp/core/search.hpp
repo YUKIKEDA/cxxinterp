@@ -101,7 +101,7 @@ namespace cxxinterp
             return std::isfinite(inv) ? inv : T(0);
         }
 
-        /// @brief O(1) guess followed by containment check and branchless binary-search fallback.
+        /// @brief O(1) guess followed by immediate neighbor check and branchless binary-search fallback.
         template <Scalar T> [[nodiscard]] std::size_t locate_guessing(std::span<const T> grid, T inv_span, T x) noexcept
         {
             const std::size_t last = last_interval(grid);
@@ -115,16 +115,31 @@ namespace cxxinterp
             {
                 guess = last;
             }
-            if (interval_contains(grid, guess, x))
+            const T g_left = grid[guess];
+            if (x >= g_left)
             {
-                return guess;
+                const T g_right = grid[guess + 1U];
+                if (x < g_right || (guess == last && x <= g_right))
+                {
+                    return guess;
+                }
+                if (guess < last && interval_contains(grid, guess + 1U, x))
+                {
+                    return guess + 1U;
+                }
+            }
+            else if (guess > 0U && interval_contains(grid, guess - 1U, x))
+            {
+                return guess - 1U;
             }
             return locate_interval(grid, x);
         }
 
-        /// @brief Checks `start` and its two immediate neighbors before falling back to binary search.
+        /// @brief Checks `start` and its two immediate neighbors before falling back to O(1) guessing or binary search.
         template <Scalar T>
-        [[nodiscard]] std::size_t locate_near(std::span<const T> grid, T x, std::size_t start) noexcept
+        [[nodiscard]] std::size_t locate_near(
+            std::span<const T> grid, bool even, T inv_span, T x, std::size_t start
+        ) noexcept
         {
             const std::size_t last = last_interval(grid);
             const std::size_t i = std::min(start, last);
@@ -140,11 +155,19 @@ namespace cxxinterp
             {
                 return i - 1U;
             }
-            return locate_interval(grid, x);
+            return (even && inv_span > T(0)) ? locate_guessing(grid, inv_span, x) : locate_interval(grid, x);
+        }
+
+        /// @brief Checks `start` and its two immediate neighbors before falling back to binary search.
+        template <Scalar T>
+        [[nodiscard]] std::size_t locate_near(std::span<const T> grid, T x, std::size_t start) noexcept
+        {
+            return locate_near(grid, false, T(0), x, start);
         }
 
         /// @brief Returns `true` when a run of queries is monotonic and crosses no more intervals than its length.
-        template <Scalar T> [[nodiscard]] bool hint_pays(std::span<const T> grid, std::span<const T> points) noexcept
+        template <Scalar T>
+        [[nodiscard]] bool hint_pays(std::span<const T> grid, bool even, T inv_span, std::span<const T> points) noexcept
         {
             if (points.empty())
             {
@@ -165,17 +188,25 @@ namespace cxxinterp
             const T last = points.back();
             const T low = ascending ? first : last;
             const T high = ascending ? last : first;
+            if (even && inv_span > T(0))
+            {
+                const T clamped_lo = std::clamp(low, grid.front(), grid.back());
+                const T clamped_hi = std::clamp(high, grid.front(), grid.back());
+                const T est = (clamped_hi - clamped_lo) * inv_span;
+                if (est >= T(0) && est <= static_cast<T>(points.size()))
+                {
+                    return true;
+                }
+                if (est > static_cast<T>(points.size() * 2U))
+                {
+                    return false;
+                }
+            }
             const auto hi_it = std::upper_bound(grid.begin(), grid.end(), high);
             const auto lo_it = std::upper_bound(grid.begin(), grid.end(), low);
             const auto crossed = static_cast<std::size_t>(hi_it - lo_it);
             return crossed <= points.size();
         }
-
-        struct ResolvedQuery
-        {
-            std::size_t interval;
-            double x_unused;
-        };
 
         template <Scalar T, typename LocateFn>
         [[nodiscard]] std::optional<std::pair<std::size_t, T>> resolve_at_or_past_end(
@@ -263,13 +294,13 @@ namespace cxxinterp
 
         template <Scalar T, typename V, typename EvalAtFn>
         [[nodiscard]] std::optional<V> search_eval_hinted(
-            std::span<const T> grid, Extrapolate extrapolate, T x, Hint& hint, EvalAtFn&& at
+            std::span<const T> grid, bool even, T inv_span, Extrapolate extrapolate, T x, Hint& hint, EvalAtFn&& at
         ) noexcept
         {
             const std::size_t start = hint.interval;
             auto locate = [&](T q) noexcept -> std::size_t
             {
-                return locate_near(grid, q, start);
+                return locate_near(grid, even, inv_span, q, start);
             };
             const auto resolved = resolve_query(grid, extrapolate, x, locate);
             if (!resolved.has_value())
@@ -278,6 +309,14 @@ namespace cxxinterp
             }
             hint.interval = resolved->first;
             return at(resolved->first, resolved->second);
+        }
+
+        template <Scalar T, typename V, typename EvalAtFn>
+        [[nodiscard]] std::optional<V> search_eval_hinted(
+            std::span<const T> grid, Extrapolate extrapolate, T x, Hint& hint, EvalAtFn&& at
+        ) noexcept
+        {
+            return search_eval_hinted<T, V>(grid, false, T(0), extrapolate, x, hint, std::forward<EvalAtFn>(at));
         }
 
         template <Scalar T, typename V, typename EvalAtFn>
@@ -297,26 +336,77 @@ namespace cxxinterp
                 return std::unexpected(InterpolateError::length_mismatch(points.size(), out.size()));
             }
             Hint hint{};
+            const std::size_t last_iv = last_interval(grid);
+            const T dom_lo = grid[0U];
+            const T dom_hi = grid[last_iv + 1U];
+            const bool use_guess = even && (inv_span > T(0));
             const std::size_t total = points.size();
+
             for (std::size_t start = 0U; start < total; start += kBatchRun)
             {
                 const std::size_t count = std::min(kBatchRun, total - start);
                 const auto xs = points.subspan(start, count);
                 auto slots = out.subspan(start, count);
-                if (count >= kMinHintRun && hint_pays(grid, xs))
+                if (count >= kMinHintRun && hint_pays(grid, even, inv_span, xs))
+                {
+                    std::size_t cur = std::min(hint.interval, last_iv);
+                    T left = grid[cur];
+                    T right = grid[cur + 1U];
+                    for (std::size_t k = 0U; k < count; ++k)
+                    {
+                        const T x = xs[k];
+                        if (left <= x && x < right)
+                        {
+                            slots[k] = at(cur, x);
+                            continue;
+                        }
+                        if (cur < last_iv && right <= x && x < grid[cur + 2U])
+                        {
+                            ++cur;
+                            left = right;
+                            right = grid[cur + 1U];
+                            slots[k] = at(cur, x);
+                            continue;
+                        }
+                        hint.interval = cur;
+                        const auto val = search_eval_hinted<T, V>(grid, even, inv_span, extrapolate, x, hint, at);
+                        cur = std::min(hint.interval, last_iv);
+                        left = grid[cur];
+                        right = grid[cur + 1U];
+                        slots[k] = val.has_value() ? *val : fill;
+                    }
+                    hint.interval = cur;
+                }
+                else if (use_guess)
                 {
                     for (std::size_t k = 0U; k < count; ++k)
                     {
-                        const auto val = search_eval_hinted<T, V>(grid, extrapolate, xs[k], hint, at);
-                        slots[k] = val.has_value() ? *val : fill;
+                        const T x = xs[k];
+                        if (dom_lo <= x && x < dom_hi)
+                        {
+                            slots[k] = at(locate_guessing(grid, inv_span, x), x);
+                        }
+                        else
+                        {
+                            const auto val = search_eval<T, V>(grid, true, inv_span, extrapolate, x, at);
+                            slots[k] = val.has_value() ? *val : fill;
+                        }
                     }
                 }
                 else
                 {
                     for (std::size_t k = 0U; k < count; ++k)
                     {
-                        const auto val = search_eval<T, V>(grid, even, inv_span, extrapolate, xs[k], at);
-                        slots[k] = val.has_value() ? *val : fill;
+                        const T x = xs[k];
+                        if (dom_lo <= x && x < dom_hi)
+                        {
+                            slots[k] = at(locate_interval(grid, x), x);
+                        }
+                        else
+                        {
+                            const auto val = search_eval<T, V>(grid, false, T(0), extrapolate, x, at);
+                            slots[k] = val.has_value() ? *val : fill;
+                        }
                     }
                 }
             }

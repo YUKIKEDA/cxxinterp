@@ -8,6 +8,7 @@
 #include "cxxinterp/core/validate.hpp"
 #include "cxxinterp/core/value.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -16,7 +17,6 @@
 #include <expected>
 #include <limits>
 #include <span>
-#include <unordered_set>
 #include <vector>
 
 namespace cxxinterp::detail
@@ -36,48 +36,43 @@ namespace cxxinterp::detail
         return ok;
     }
 
-    /// @brief Canonical bit key for an N-D point so `-0.0` and `+0.0` hash and compare identically.
-    template <std::size_t D> struct PointKey
+    /// @brief Hashes an N-D point canonicalizing `-0.0` and `+0.0` identically via splitmix64 mixing.
+    template <std::size_t D>
+    [[nodiscard]] inline std::uint64_t hash_point_bits(const std::array<double, D>& pt) noexcept
     {
-        std::array<std::uint64_t, (D == 0U ? 1U : D)> bits{};
-
-        [[nodiscard]] static PointKey from_point(const std::array<double, D>& pt) noexcept
+        std::uint64_t h = 0x9e3779b97f4a7c15ULL;
+        if constexpr (D > 0U)
         {
-            PointKey key{};
-            if constexpr (D > 0U)
+            for (std::size_t d = 0U; d < D; ++d)
             {
-                for (std::size_t d = 0U; d < D; ++d)
+                auto x = std::bit_cast<std::uint64_t>(pt[d] + 0.0);
+                x = (x ^ (x >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+                x = (x ^ (x >> 27U)) * 0x94d049bb133111ebULL;
+                x = x ^ (x >> 31U);
+                h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
+            }
+        }
+        return h;
+    }
+
+    /// @brief Compares two finite N-D points by canonical IEEE-754 bits (`-0.0` equals `+0.0`).
+    template <std::size_t D>
+    [[nodiscard]] inline bool points_bit_equal(const std::array<double, D>& a, const std::array<double, D>& b) noexcept
+    {
+        if constexpr (D > 0U)
+        {
+            for (std::size_t d = 0U; d < D; ++d)
+            {
+                if (std::bit_cast<std::uint64_t>(a[d] + 0.0) != std::bit_cast<std::uint64_t>(b[d] + 0.0))
                 {
-                    key.bits[d] = std::bit_cast<std::uint64_t>(pt[d] + 0.0);
+                    return false;
                 }
             }
-            return key;
         }
+        return true;
+    }
 
-        [[nodiscard]] bool operator==(const PointKey& other) const noexcept = default;
-    };
-
-    template <std::size_t D> struct PointKeyHash
-    {
-        [[nodiscard]] std::size_t operator()(const PointKey<D>& key) const noexcept
-        {
-            std::size_t h = 0x9e3779b97f4a7c15ULL;
-            if constexpr (D > 0U)
-            {
-                for (std::size_t d = 0U; d < D; ++d)
-                {
-                    std::uint64_t x = key.bits[d];
-                    x = (x ^ (x >> 30U)) * 0xbf58476d1ce4e5b9ULL;
-                    x = (x ^ (x >> 27U)) * 0x94d049bb133111ebULL;
-                    x = x ^ (x >> 31U);
-                    h ^= static_cast<std::size_t>(x) + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
-                }
-            }
-            return h;
-        }
-    };
-
-    /// @brief Returns the first index of each distinct point in increasing order.
+    /// @brief Returns the first index of each distinct point in increasing order using a flat index hash table.
     template <std::size_t D>
     [[nodiscard]] std::vector<std::uint32_t> first_of_each(std::span<const std::array<double, D>> points)
     {
@@ -87,15 +82,37 @@ namespace cxxinterp::detail
         }
         else
         {
-            std::unordered_set<PointKey<D>, PointKeyHash<D>> seen;
-            seen.reserve(points.size());
-            std::vector<std::uint32_t> first;
-            first.reserve(points.size());
-            for (std::size_t i = 0U; i < points.size(); ++i)
+            const std::size_t n = points.size();
+            if (n == 0U)
             {
-                if (seen.insert(PointKey<D>::from_point(points[i])).second)
+                return {};
+            }
+            const std::size_t cap = std::max<std::size_t>(16U, std::bit_ceil(n * 2U));
+            const std::size_t mask = cap - 1U;
+            constexpr std::uint32_t k_empty = std::numeric_limits<std::uint32_t>::max();
+            std::vector<std::uint32_t> table(cap, k_empty);
+            std::vector<std::uint32_t> first;
+            first.reserve(n);
+
+            for (std::size_t i = 0U; i < n; ++i)
+            {
+                const auto& pt = points[i];
+                std::size_t slot = static_cast<std::size_t>(hash_point_bits<D>(pt)) & mask;
+                for (;;)
                 {
-                    first.push_back(static_cast<std::uint32_t>(i));
+                    const std::uint32_t cur = table[slot];
+                    if (cur == k_empty)
+                    {
+                        const auto idx = static_cast<std::uint32_t>(i);
+                        table[slot] = idx;
+                        first.push_back(idx);
+                        break;
+                    }
+                    if (points_bit_equal<D>(points[cur], pt))
+                    {
+                        break;
+                    }
+                    slot = (slot + 1U) & mask;
                 }
             }
             return first;
@@ -107,6 +124,8 @@ namespace cxxinterp::detail
     {
         std::array<double, (D == 0U ? 1U : D)> offset{};
         std::array<double, (D == 0U ? 1U : D)> scale{};
+        std::array<double, (D == 0U ? 1U : D)> inv_scale{};
+        bool use_inv_mul = true;
 
         [[nodiscard]] static std::expected<Scaling, InterpolateError> of(
             std::span<const std::array<double, D>> points
@@ -122,6 +141,8 @@ namespace cxxinterp::detail
                 const double count = static_cast<double>(points.size());
                 s.offset.fill(0.0);
                 s.scale.fill(1.0);
+                s.inv_scale.fill(1.0);
+                s.use_inv_mul = true;
                 for (std::size_t d = 0U; d < D; ++d)
                 {
                     double sum = 0.0;
@@ -152,6 +173,15 @@ namespace cxxinterp::detail
                     if (range > 0.0)
                     {
                         s.scale[d] = range;
+                        const double inv = 1.0 / range;
+                        if (std::isfinite(inv))
+                        {
+                            s.inv_scale[d] = inv;
+                        }
+                        else
+                        {
+                            s.use_inv_mul = false;
+                        }
                     }
                 }
                 return s;
@@ -163,9 +193,19 @@ namespace cxxinterp::detail
             std::array<double, D> out{};
             if constexpr (D > 0U)
             {
-                for (std::size_t d = 0U; d < D; ++d)
+                if (use_inv_mul)
                 {
-                    out[d] = (point[d] - offset[d]) / scale[d];
+                    for (std::size_t d = 0U; d < D; ++d)
+                    {
+                        out[d] = (point[d] - offset[d]) * inv_scale[d];
+                    }
+                }
+                else
+                {
+                    for (std::size_t d = 0U; d < D; ++d)
+                    {
+                        out[d] = (point[d] - offset[d]) / scale[d];
+                    }
                 }
             }
             return out;

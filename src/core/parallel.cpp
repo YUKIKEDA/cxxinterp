@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file parallel.cpp
-/// @brief Adaptive OpenMP parallel batch execution matching interpx lead-timing heuristics.
+/// @brief Adaptive OpenMP parallel batch execution with cold-cache chunk floor capping.
 
 #include "cxxinterp/core/interpolator.hpp"
 
@@ -23,6 +23,7 @@ namespace cxxinterp::detail
 #ifdef _OPENMP
         constexpr std::size_t k_grow_factor = 16U;
         constexpr std::size_t k_shortest_chunk = 16U;
+        constexpr std::size_t k_max_chunks_per_thread = 8U;
         constexpr double k_trusted_sec = 2.0e-6;
         constexpr double k_worth_sec = 100.0e-6;
         constexpr double k_chunk_target_sec = 10.0e-6;
@@ -33,7 +34,9 @@ namespace cxxinterp::detail
             std::size_t chunk = 0U;
         };
 
-        [[nodiscard]] LeadDecision lead_timing(std::size_t n, const void* ctx, ChunkEvalFn eval_serial_range)
+        [[nodiscard]] LeadDecision lead_timing(
+            std::size_t n, std::size_t max_threads, const void* ctx, ChunkEvalFn eval_serial_range
+        )
         {
             using Clock = std::chrono::steady_clock;
             std::size_t from = 0U;
@@ -50,12 +53,16 @@ namespace cxxinterp::detail
                 if (took >= k_trusted_sec)
                 {
                     const double per_point = took / static_cast<double>(points);
-                    const double ahead = per_point * static_cast<double>(n - from);
+                    const std::size_t rem = n - from;
+                    const double ahead = per_point * static_cast<double>(rem);
                     if (ahead >= k_worth_sec)
                     {
                         const auto fitting = static_cast<std::size_t>(k_chunk_target_sec / per_point);
+                        const std::size_t max_tasks = std::max<std::size_t>(1U, max_threads * k_max_chunks_per_thread);
+                        const std::size_t min_for_cap = rem / max_tasks;
+                        const std::size_t target_fitting = std::max(fitting, min_for_cap);
                         const std::size_t chunk =
-                            std::max<std::size_t>(1U, fitting / k_shortest_chunk) * k_shortest_chunk;
+                            std::max<std::size_t>(1U, target_fitting / k_shortest_chunk) * k_shortest_chunk;
                         return LeadDecision{.from = from, .chunk = chunk};
                     }
                     return LeadDecision{.from = from, .chunk = 0U};
@@ -79,12 +86,14 @@ namespace cxxinterp::detail
             return;
         }
 #ifdef _OPENMP
-        if (omp_in_parallel() != 0 || omp_get_max_threads() <= 1)
+        const int raw_threads = omp_get_max_threads();
+        if (omp_in_parallel() != 0 || raw_threads <= 1)
         {
             eval_serial_range(ctx, 0U, total_points);
             return;
         }
-        const LeadDecision decision = lead_timing(total_points, ctx, eval_serial_range);
+        const auto max_threads = static_cast<std::size_t>(raw_threads);
+        const LeadDecision decision = lead_timing(total_points, max_threads, ctx, eval_serial_range);
         if (decision.from >= total_points)
         {
             return;
