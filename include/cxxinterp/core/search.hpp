@@ -282,14 +282,14 @@ namespace cxxinterp
 
         template <Scalar T, typename V, typename EvalAtFn>
         [[nodiscard]] std::optional<V> search_eval_derivative(
-            std::span<const T> grid, Extrapolate extrapolate, T x, const V& zero, EvalAtFn&& at
+            std::span<const T> grid, bool even, T inv_span, Extrapolate extrapolate, T x, const V& zero, EvalAtFn&& at
         ) noexcept
         {
             if (extrapolate == Extrapolate::Clamp && (x < grid.front() || x > grid.back()))
             {
                 return zero;
             }
-            return search_eval<T, V>(grid, false, T(0), extrapolate, x, std::forward<EvalAtFn>(at));
+            return search_eval<T, V>(grid, even, inv_span, extrapolate, x, std::forward<EvalAtFn>(at));
         }
 
         template <Scalar T, typename V, typename EvalAtFn>

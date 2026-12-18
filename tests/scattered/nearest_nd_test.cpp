@@ -147,6 +147,32 @@ namespace
         EXPECT_FALSE(plain->with_distance_bound(k_nan).eval({0.0, 0.0}).has_value());
         EXPECT_FALSE(plain->with_distance_bound(std::numeric_limits<double>::infinity()).distance_bound().has_value());
 
+        // Strict `< bound` ULP boundary check in 2D: `std::sqrt(dist_sq) == bound` must always return `std::nullopt`.
+        {
+            const std::vector<std::array<double, 2>> origin_pt{
+                {0.0, 0.0}
+            };
+            const std::vector<double> origin_val{42.0};
+            auto origin_nn = NearestNDInterpolator<2>::create(origin_pt, origin_val);
+            ASSERT_TRUE(origin_nn.has_value());
+            std::uint64_t ulp_rng = 20261218ULL;
+            auto mask26 = [](double v) noexcept -> double
+            {
+                return std::bit_cast<double>(std::bit_cast<std::uint64_t>(v) & ~0x07FF'FFFFULL);
+            };
+            for (std::size_t trial = 0U; trial < 512U; ++trial)
+            {
+                // 26-bit mantissas make qx^2 and qy^2 exact so d2 is FMA-invariant across Debug/Release/compilers.
+                const double qx = mask26(1.0 + next_rand(ulp_rng));
+                const double qy = mask26(0.25 + (0.25 * next_rand(ulp_rng)));
+                const double d2 = (qx * qx) + (qy * qy);
+                const double exact_d = std::sqrt(d2);
+                EXPECT_FALSE(origin_nn->with_distance_bound(exact_d).eval({qx, qy}).has_value());
+                const double wider_d = std::nextafter(exact_d, std::numeric_limits<double>::infinity());
+                EXPECT_DOUBLE_EQ(origin_nn->with_distance_bound(wider_d).eval({qx, qy}).value_or(k_nan), 42.0);
+            }
+        }
+
         // 0-D case.
         const std::vector<std::array<double, 0>> pts0(3U);
         const std::vector<double> vals0{11.0, 22.0, 33.0};

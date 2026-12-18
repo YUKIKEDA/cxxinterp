@@ -284,54 +284,102 @@ namespace cxxinterp
                     }
                     else if constexpr (D == 2U)
                     {
-                        const double det = (a[0U][0U] * a[1U][1U]) - (a[0U][1U] * a[1U][0U]);
-                        if (!(std::abs(det) > 0.0) || !std::isfinite(det))
+                        if (!(norm > 0.0) || !std::isfinite(norm))
                         {
                             usable = false;
                         }
                         else
                         {
-                            const double inv_det = 1.0 / det;
-                            inv[0U][0U] = a[1U][1U] * inv_det;
-                            inv[0U][1U] = -a[0U][1U] * inv_det;
-                            inv[1U][0U] = -a[1U][0U] * inv_det;
-                            inv[1U][1U] = a[0U][0U] * inv_det;
-                            for (std::size_t r = 0U; r < 2U; ++r)
+                            const bool rescale_exp = (norm < 1.0e-140) || (norm > 1.0e140);
+                            const int exp_shift = rescale_exp ? std::ilogb(norm) : 0;
+                            auto s = a;
+                            if (rescale_exp)
                             {
-                                for (std::size_t c = 0U; c < 2U; ++c)
+                                for (auto& row : s)
                                 {
-                                    usable = usable && std::isfinite(inv[r][c]);
+                                    for (double& v : row)
+                                    {
+                                        v = std::scalbn(v, -exp_shift);
+                                    }
+                                }
+                            }
+                            const double det = (s[0U][0U] * s[1U][1U]) - (s[0U][1U] * s[1U][0U]);
+                            if (!(std::abs(det) > 0.0) || !std::isfinite(det))
+                            {
+                                usable = false;
+                            }
+                            else
+                            {
+                                const double inv_det = 1.0 / det;
+                                inv[0U][0U] = s[1U][1U] * inv_det;
+                                inv[0U][1U] = -s[0U][1U] * inv_det;
+                                inv[1U][0U] = -s[1U][0U] * inv_det;
+                                inv[1U][1U] = s[0U][0U] * inv_det;
+                                for (std::size_t r = 0U; r < 2U; ++r)
+                                {
+                                    for (std::size_t c = 0U; c < 2U; ++c)
+                                    {
+                                        if (rescale_exp)
+                                        {
+                                            inv[r][c] = std::scalbn(inv[r][c], -exp_shift);
+                                        }
+                                        usable = usable && std::isfinite(inv[r][c]);
+                                    }
                                 }
                             }
                         }
                     }
                     else if constexpr (D == 3U)
                     {
-                        const double c00 = (a[1U][1U] * a[2U][2U]) - (a[1U][2U] * a[2U][1U]);
-                        const double c01 = -((a[1U][0U] * a[2U][2U]) - (a[1U][2U] * a[2U][0U]));
-                        const double c02 = (a[1U][0U] * a[2U][1U]) - (a[1U][1U] * a[2U][0U]);
-                        const double det = (a[0U][0U] * c00) + (a[0U][1U] * c01) + (a[0U][2U] * c02);
-                        if (!(std::abs(det) > 0.0) || !std::isfinite(det))
+                        if (!(norm > 0.0) || !std::isfinite(norm))
                         {
                             usable = false;
                         }
                         else
                         {
-                            const double inv_det = 1.0 / det;
-                            inv[0U][0U] = c00 * inv_det;
-                            inv[0U][1U] = -((a[0U][1U] * a[2U][2U]) - (a[0U][2U] * a[2U][1U])) * inv_det;
-                            inv[0U][2U] = ((a[0U][1U] * a[1U][2U]) - (a[0U][2U] * a[1U][1U])) * inv_det;
-                            inv[1U][0U] = c01 * inv_det;
-                            inv[1U][1U] = ((a[0U][0U] * a[2U][2U]) - (a[0U][2U] * a[2U][0U])) * inv_det;
-                            inv[1U][2U] = -((a[0U][0U] * a[1U][2U]) - (a[0U][2U] * a[1U][0U])) * inv_det;
-                            inv[2U][0U] = c02 * inv_det;
-                            inv[2U][1U] = -((a[0U][0U] * a[2U][1U]) - (a[0U][1U] * a[2U][0U])) * inv_det;
-                            inv[2U][2U] = ((a[0U][0U] * a[1U][1U]) - (a[0U][1U] * a[1U][0U])) * inv_det;
-                            for (std::size_t r = 0U; r < 3U; ++r)
+                            const bool rescale_exp = (norm < 1.0e-90) || (norm > 1.0e90);
+                            const int exp_shift = rescale_exp ? std::ilogb(norm) : 0;
+                            auto s = a;
+                            if (rescale_exp)
                             {
-                                for (std::size_t c = 0U; c < 3U; ++c)
+                                for (auto& row : s)
                                 {
-                                    usable = usable && std::isfinite(inv[r][c]);
+                                    for (double& v : row)
+                                    {
+                                        v = std::scalbn(v, -exp_shift);
+                                    }
+                                }
+                            }
+                            const double c00 = (s[1U][1U] * s[2U][2U]) - (s[1U][2U] * s[2U][1U]);
+                            const double c01 = -((s[1U][0U] * s[2U][2U]) - (s[1U][2U] * s[2U][0U]));
+                            const double c02 = (s[1U][0U] * s[2U][1U]) - (s[1U][1U] * s[2U][0U]);
+                            const double det = (s[0U][0U] * c00) + (s[0U][1U] * c01) + (s[0U][2U] * c02);
+                            if (!(std::abs(det) > 0.0) || !std::isfinite(det))
+                            {
+                                usable = false;
+                            }
+                            else
+                            {
+                                const double inv_det = 1.0 / det;
+                                inv[0U][0U] = c00 * inv_det;
+                                inv[0U][1U] = -((s[0U][1U] * s[2U][2U]) - (s[0U][2U] * s[2U][1U])) * inv_det;
+                                inv[0U][2U] = ((s[0U][1U] * s[1U][2U]) - (s[0U][2U] * s[1U][1U])) * inv_det;
+                                inv[1U][0U] = c01 * inv_det;
+                                inv[1U][1U] = ((s[0U][0U] * s[2U][2U]) - (s[0U][2U] * s[2U][0U])) * inv_det;
+                                inv[1U][2U] = -((s[0U][0U] * s[1U][2U]) - (s[0U][2U] * s[1U][0U])) * inv_det;
+                                inv[2U][0U] = c02 * inv_det;
+                                inv[2U][1U] = -((s[0U][0U] * s[2U][1U]) - (s[0U][1U] * s[2U][0U])) * inv_det;
+                                inv[2U][2U] = ((s[0U][0U] * s[1U][1U]) - (s[0U][1U] * s[1U][0U])) * inv_det;
+                                for (std::size_t r = 0U; r < 3U; ++r)
+                                {
+                                    for (std::size_t c = 0U; c < 3U; ++c)
+                                    {
+                                        if (rescale_exp)
+                                        {
+                                            inv[r][c] = std::scalbn(inv[r][c], -exp_shift);
+                                        }
+                                        usable = usable && std::isfinite(inv[r][c]);
+                                    }
                                 }
                             }
                         }
@@ -536,7 +584,7 @@ namespace cxxinterp
                         {
                             cell_idx = (cell_idx * per_axis) + at[d];
                         }
-                        cells_[cell_idx] = wr.simplex;
+                        cells_[cell_idx] = start;
                         for (std::size_t d = D; d-- > 0U;)
                         {
                             if (forward[d] && at[d] + 1U < per_axis)

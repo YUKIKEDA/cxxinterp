@@ -113,6 +113,33 @@ namespace
             const double exp4 = 1.0 + (2.0 * q4[0U]) - q4[1U] + (0.5 * q4[2U]) + (3.0 * q4[3U]);
             EXPECT_NEAR(lin4->eval(q4).value_or(k_nan), exp4, 1e-12);
         }
+
+        // Unrescaled 2D/3D extreme coordinate scales (guards closed-form det against underflow/overflow).
+        for (const double scale : {1.0e-120, 1.0e120})
+        {
+            const std::vector<std::array<double, 3>> pts3{
+                {  0.0,   0.0,   0.0},
+                {scale,   0.0,   0.0},
+                {  0.0, scale,   0.0},
+                {  0.0,   0.0, scale}
+            };
+            const std::vector<double> vals3{1.0, 2.0, 3.0, 4.0};
+            auto lin3 = LinearNDInterpolator<3>::create(pts3, vals3);
+            ASSERT_TRUE(lin3.has_value());
+            EXPECT_NEAR(lin3->eval({0.25 * scale, 0.25 * scale, 0.25 * scale}).value_or(k_nan), 2.5, 1.0e-12);
+        }
+        {
+            constexpr double k_tiny2d = 1.0e-150;
+            const std::vector<std::array<double, 2>> pts2{
+                {     0.0,      0.0},
+                {k_tiny2d,      0.0},
+                {     0.0, k_tiny2d}
+            };
+            const std::vector<double> vals2{1.0, 2.0, 3.0};
+            auto lin2 = LinearNDInterpolator<2>::create(pts2, vals2);
+            ASSERT_TRUE(lin2.has_value());
+            EXPECT_NEAR(lin2->eval({0.25 * k_tiny2d, 0.25 * k_tiny2d}).value_or(k_nan), 1.75, 1.0e-12);
+        }
     }
 
     TEST(LinearNDTest, DetectsLowerDimensionalAndHandlesTolerance)

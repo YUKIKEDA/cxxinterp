@@ -175,8 +175,11 @@ namespace cxxinterp
             }
             else
             {
-                prune_bound_sq_ = std::nextafter(b2, k_inf);
-                fast_accept_sq_ = std::nextafter(b2, 0.0);
+                constexpr double k_eps = std::numeric_limits<double>::epsilon();
+                const double padded = b2 * (1.0 + (16.0 * k_eps));
+                prune_bound_sq_ = std::isfinite(padded) ? std::max(padded, std::nextafter(b2, k_inf)) : k_inf;
+                const double prev_b = std::nextafter(bound, 0.0);
+                fast_accept_sq_ = std::nextafter(prev_b * prev_b, 0.0);
             }
         }
 

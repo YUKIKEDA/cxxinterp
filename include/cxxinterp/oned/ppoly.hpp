@@ -264,7 +264,7 @@ namespace cxxinterp
                 return eval(x);
             }
             return detail::search_eval_derivative<T, V>(
-                breakpoints_, extrapolate_, x, ValueOps<V, T>::zero(),
+                breakpoints_, even_, inv_span_, extrapolate_, x, ValueOps<V, T>::zero(),
                 [this, nu](std::size_t i, T q) noexcept { return horner_derivative(i, q, nu); }
             );
         }
